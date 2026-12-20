@@ -8,11 +8,23 @@ const app = express();
 app.use(cors());
 app.use(express.json());
 
-// ربط مسارات تسجيل الحسابات
+// مسارات الحسابات
 const authRoutes = require("./routes/authRoutes");
 app.use("/api/auth", authRoutes);
 
-// الصفحة الرئيسية للسيرفر
+// مسارات الكورسات
+const courseRoutes = require("./routes/courseRoutes");
+app.use("/api/courses", courseRoutes);
+
+// مسارات المحاضرات
+const lessonRoutes = require("./routes/lessonRoutes");
+app.use("/api/lessons", lessonRoutes);
+
+// مسارات الاشتراكات
+const enrollmentRoutes = require("./routes/enrollmentRoutes");
+app.use("/api/enrollments", enrollmentRoutes);
+
+// الصفحة الرئيسية
 app.get("/", (req, res) => {
     res.json({
         message: "OSEN English Academy Backend is Running 🚀"
@@ -41,8 +53,5 @@ mongoose.connect(process.env.MONGO_URI)
         });
     })
     .catch((error) => {
-        console.error(
-            "Database connection error:",
-            error.message
-        );
+        console.error("Database connection error:", error.message);
     });
