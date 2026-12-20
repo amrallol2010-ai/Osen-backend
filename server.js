@@ -8,6 +8,10 @@ const app = express();
 app.use(cors());
 app.use(express.json());
 
+// ربط مسارات تسجيل الحسابات
+const authRoutes = require("./routes/authRoutes");
+app.use("/api/auth", authRoutes);
+
 // الصفحة الرئيسية للسيرفر
 app.get("/", (req, res) => {
     res.json({
@@ -15,7 +19,7 @@ app.get("/", (req, res) => {
     });
 });
 
-// اختبار اتصال قاعدة البيانات
+// حالة السيرفر وقاعدة البيانات
 app.get("/api/status", (req, res) => {
     res.json({
         server: "Online",
@@ -37,5 +41,8 @@ mongoose.connect(process.env.MONGO_URI)
         });
     })
     .catch((error) => {
-        console.error("Database connection error:", error.message);
+        console.error(
+            "Database connection error:",
+            error.message
+        );
     });
