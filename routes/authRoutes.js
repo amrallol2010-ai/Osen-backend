@@ -8,27 +8,36 @@ const router = express.Router();
 // إنشاء حساب جديد
 router.post("/register", async (req, res) => {
     try {
-        const { name, email, password, grade } = req.body;
+        const {
+            name,
+            email,
+            phone,
+            password,
+            grade
+        } = req.body;
 
-        if (!name || !email || !password) {
+        if (!name || !email || !phone || !password || !grade) {
             return res.status(400).json({
                 message: "يرجى إدخال جميع البيانات المطلوبة"
             });
         }
 
-        if (password.length < 6) {
+        if (password.length < 8) {
             return res.status(400).json({
-                message: "كلمة المرور يجب أن تكون 6 أحرف على الأقل"
+                message: "كلمة المرور يجب أن تكون 8 أحرف على الأقل"
             });
         }
 
         const existingUser = await User.findOne({
-            email: email.toLowerCase().trim()
+            $or: [
+                { email: email.toLowerCase().trim() },
+                { phone: phone.trim() }
+            ]
         });
 
         if (existingUser) {
             return res.status(409).json({
-                message: "هذا البريد الإلكتروني مسجل بالفعل"
+                message: "البريد الإلكتروني أو رقم الهاتف مسجل بالفعل"
             });
         }
 
@@ -37,14 +46,20 @@ router.post("/register", async (req, res) => {
         const user = await User.create({
             name,
             email,
+            phone,
             password: hashedPassword,
             grade
         });
 
         const token = jwt.sign(
-            { id: user._id, role: user.role },
+            {
+                id: user._id,
+                role: user.role
+            },
             process.env.JWT_SECRET,
-            { expiresIn: "7d" }
+            {
+                expiresIn: "7d"
+            }
         );
 
         res.status(201).json({
@@ -54,12 +69,15 @@ router.post("/register", async (req, res) => {
                 id: user._id,
                 name: user.name,
                 email: user.email,
+                phone: user.phone,
                 role: user.role,
                 grade: user.grade
             }
         });
 
     } catch (error) {
+        console.error("Register Error:", error);
+
         res.status(500).json({
             message: "حدث خطأ أثناء إنشاء الحساب"
         });
@@ -99,9 +117,14 @@ router.post("/login", async (req, res) => {
         }
 
         const token = jwt.sign(
-            { id: user._id, role: user.role },
+            {
+                id: user._id,
+                role: user.role
+            },
             process.env.JWT_SECRET,
-            { expiresIn: "7d" }
+            {
+                expiresIn: "7d"
+            }
         );
 
         res.json({
@@ -111,12 +134,15 @@ router.post("/login", async (req, res) => {
                 id: user._id,
                 name: user.name,
                 email: user.email,
+                phone: user.phone,
                 role: user.role,
                 grade: user.grade
             }
         });
 
     } catch (error) {
+        console.error("Login Error:", error);
+
         res.status(500).json({
             message: "حدث خطأ أثناء تسجيل الدخول"
         });
