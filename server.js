@@ -8,6 +8,10 @@ const app = express();
 app.use(cors());
 app.use(express.json());
 
+// استدعاء الملفات
+const auth = require("./middleware/auth");
+const User = require("./models/User");
+
 // مسارات الحسابات
 const authRoutes = require("./routes/authRoutes");
 app.use("/api/auth", authRoutes);
@@ -23,6 +27,29 @@ app.use("/api/lessons", lessonRoutes);
 // مسارات الاشتراكات
 const enrollmentRoutes = require("./routes/enrollmentRoutes");
 app.use("/api/enrollments", enrollmentRoutes);
+
+// بيانات المستخدم الحالي
+app.get("/api/auth/me", auth, async (req, res) => {
+    try {
+        const user = await User.findById(req.user.id)
+            .select("-password");
+
+        if (!user) {
+            return res.status(404).json({
+                message: "المستخدم غير موجود"
+            });
+        }
+
+        res.json({
+            user
+        });
+
+    } catch (error) {
+        res.status(500).json({
+            message: "حدث خطأ أثناء جلب بيانات المستخدم"
+        });
+    }
+});
 
 // الصفحة الرئيسية
 app.get("/", (req, res) => {
