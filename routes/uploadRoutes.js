@@ -4,7 +4,6 @@ const auth = require("../middleware/auth");
 
 const router = express.Router();
 
-// التحقق من صلاحية المدير
 const adminOnly = (req, res, next) => {
     if (!req.user || req.user.role !== "admin") {
         return res.status(403).json({
@@ -56,9 +55,14 @@ router.post("/payment-signature", auth, async (req, res) => {
     try {
         const timestamp = Math.floor(Date.now() / 1000);
         const folder = "osen-payment-proofs";
+        const allowedFormats = "jpg,jpeg,png,webp";
 
         const signature = cloudinary.utils.api_sign_request(
-            { timestamp, folder },
+            {
+                timestamp,
+                folder,
+                allowed_formats: allowedFormats
+            },
             process.env.CLOUDINARY_API_SECRET
         );
 
@@ -66,6 +70,7 @@ router.post("/payment-signature", auth, async (req, res) => {
             signature,
             timestamp,
             folder,
+            allowedFormats,
             cloudName: process.env.CLOUDINARY_CLOUD_NAME,
             apiKey: process.env.CLOUDINARY_API_KEY
         });
