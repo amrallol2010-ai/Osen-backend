@@ -9,7 +9,7 @@ const router = express.Router();
 
 // التحقق من صلاحية المدير
 const adminOnly = (req, res, next) => {
-    if (req.user.role !== "admin") {
+    if (!req.user || req.user.role !== "admin") {
         return res.status(403).json({
             message: "غير مسموح لك بتنفيذ هذه العملية"
         });
@@ -18,10 +18,11 @@ const adminOnly = (req, res, next) => {
     next();
 };
 
-// الطالب يرسل طلب اشتراك
+// الطالب يشترك في كورس مجاني
 router.post("/", auth, async (req, res) => {
     try {
         const { course } = req.body;
+        const studentId = req.user.id;
 
         if (!course || !mongoose.isValidObjectId(course)) {
             return res.status(400).json({
@@ -37,26 +38,55 @@ router.post("/", auth, async (req, res) => {
             });
         }
 
-        const existingEnrollment = await Enrollment.findOne({
-            student: req.user.id,
-            course
-        });
+        const isFree =
+            existingCourse.isFree ||
+            Number(existingCourse.price) === 0;
 
-        if (existingEnrollment) {
-            return res.status(409).json({
-                message: "لديك طلب اشتراك سابق في هذا الكورس",
-                status: existingEnrollment.status
+        // الكورسات المدفوعة تحتاج إتمام الدفع أولًا
+        if (!isFree) {
+            return res.status(402).json({
+                message: "هذا الكورس مدفوع. يجب إتمام الدفع أولًا."
             });
         }
 
-        const enrollment = await Enrollment.create({
-            student: req.user.id,
-            course,
-            status: "pending"
+        const existingEnrollment = await Enrollment.findOne({
+            student: studentId,
+            course
         });
 
-        res.status(201).json({
-            message: "تم إرسال طلب الاشتراك بنجاح",
+        // الطالب مشترك بالفعل
+        if (existingEnrollment?.status === "approved") {
+            return res.status(409).json({
+                message: "أنت مشترك بالفعل في هذا الكورس",
+                status: "approved"
+            });
+        }
+
+        // يوجد طلب اشتراك سابق قيد المراجعة
+        if (existingEnrollment?.status === "pending") {
+            return res.status(409).json({
+                message: "لديك طلب اشتراك سابق في هذا الكورس",
+                status: "pending"
+            });
+        }
+
+        let enrollment;
+
+        // إعادة تفعيل الطلب السابق إذا كان مرفوضًا
+        if (existingEnrollment) {
+            existingEnrollment.status = "approved";
+            enrollment = await existingEnrollment.save();
+        } else {
+            enrollment = await Enrollment.create({
+                student: studentId,
+                course,
+                status: "approved"
+            });
+        }
+
+        return res.status(201).json({
+            message: "تم الاشتراك في الكورس بنجاح",
+            status: "approved",
             enrollment
         });
 
@@ -64,12 +94,12 @@ router.post("/", auth, async (req, res) => {
         console.error("Enrollment Error:", error);
 
         res.status(500).json({
-            message: "حدث خطأ أثناء إرسال طلب الاشتراك"
+            message: "حدث خطأ أثناء الاشتراك في الكورس"
         });
     }
 });
 
-// الطالب يعرض طلبات اشتراكاته
+// الطالب يعرض اشتراكاته
 router.get("/my", auth, async (req, res) => {
     try {
         const enrollments = await Enrollment.find({
