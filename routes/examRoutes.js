@@ -247,4 +247,3 @@ router.patch("/:id/publish", auth, adminOnly, async (req, res) => {
 });
 
 module.exports = router;
-```
