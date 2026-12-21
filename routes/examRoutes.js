@@ -4,11 +4,13 @@ const mongoose = require("mongoose");
 const Exam = require("../models/Exam");
 const Question = require("../models/Question");
 const Course = require("../models/Course");
+const ExamAttempt = require("../models/ExamAttempt");
 
 const auth = require("../middleware/auth");
 
 const router = express.Router();
 
+// التحقق من صلاحية المدير
 const adminOnly = (req, res, next) => {
     if (!req.user || req.user.role !== "admin") {
         return res.status(403).json({
@@ -19,7 +21,7 @@ const adminOnly = (req, res, next) => {
     next();
 };
 
-// إنشاء اختبار
+// إنشاء اختبار جديد
 router.post("/", auth, adminOnly, async (req, res) => {
     try {
         const {
@@ -30,9 +32,15 @@ router.post("/", auth, adminOnly, async (req, res) => {
             passingMarks
         } = req.body;
 
-        if (!title || !mongoose.Types.ObjectId.isValid(course)) {
+        if (!title || !course) {
             return res.status(400).json({
                 message: "عنوان الاختبار والكورس مطلوبان"
+            });
+        }
+
+        if (!mongoose.Types.ObjectId.isValid(course)) {
+            return res.status(400).json({
+                message: "معرف الكورس غير صحيح"
             });
         }
 
@@ -46,10 +54,10 @@ router.post("/", auth, adminOnly, async (req, res) => {
 
         const exam = await Exam.create({
             title,
-            description,
+            description: description || "",
             course,
-            duration,
-            passingMarks
+            duration: duration || 30,
+            passingMarks: passingMarks || 0
         });
 
         res.status(201).json({
@@ -69,21 +77,23 @@ router.post("/", auth, adminOnly, async (req, res) => {
 // عرض اختبارات كورس معين
 router.get("/course/:courseId", async (req, res) => {
     try {
-        if (!mongoose.Types.ObjectId.isValid(req.params.courseId)) {
+        const { courseId } = req.params;
+
+        if (!mongoose.Types.ObjectId.isValid(courseId)) {
             return res.status(400).json({
                 message: "معرف الكورس غير صحيح"
             });
         }
 
         const exams = await Exam.find({
-            course: req.params.courseId,
+            course: courseId,
             isPublished: true
-        }).select("-__v");
+        }).select("-questions");
 
-        res.json(exams);
+        res.json({ exams });
 
     } catch (error) {
-        console.error("Get Exams Error:", error);
+        console.error("Get Course Exams Error:", error);
 
         res.status(500).json({
             message: "حدث خطأ أثناء جلب الاختبارات"
@@ -91,17 +101,19 @@ router.get("/course/:courseId", async (req, res) => {
     }
 });
 
-// عرض اختبار منشور للطالب دون الإجابات الصحيحة أو النموذجية
-router.get("/:id", auth, async (req, res) => {
+// عرض اختبار معين
+router.get("/:id", async (req, res) => {
     try {
-        if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+        const { id } = req.params;
+
+        if (!mongoose.Types.ObjectId.isValid(id)) {
             return res.status(400).json({
                 message: "معرف الاختبار غير صحيح"
             });
         }
 
         const exam = await Exam.findOne({
-            _id: req.params.id,
+            _id: id,
             isPublished: true
         }).populate({
             path: "questions",
@@ -110,11 +122,11 @@ router.get("/:id", auth, async (req, res) => {
 
         if (!exam) {
             return res.status(404).json({
-                message: "الاختبار غير موجود أو غير منشور"
+                message: "الاختبار غير موجود"
             });
         }
 
-        res.json(exam);
+        res.json({ exam });
 
     } catch (error) {
         console.error("Get Exam Error:", error);
@@ -128,62 +140,24 @@ router.get("/:id", auth, async (req, res) => {
 // إضافة سؤال للاختبار
 router.post("/:id/questions", auth, adminOnly, async (req, res) => {
     try {
+        const { id } = req.params;
+
         const {
             questionText,
-            type = "multiple_choice",
+            type,
             options,
             correctAnswer,
             modelAnswer,
             marks
         } = req.body;
 
-        // التحقق من صحة البيانات الأساسية
-        if (
-            !mongoose.Types.ObjectId.isValid(req.params.id) ||
-            typeof questionText !== "string" ||
-            !questionText.trim() ||
-            !["multiple_choice", "essay"].includes(type) ||
-            (marks !== undefined &&
-                (!Number.isFinite(marks) || marks <= 0))
-        ) {
+        if (!mongoose.Types.ObjectId.isValid(id)) {
             return res.status(400).json({
-                message: "بيانات السؤال غير صحيحة"
+                message: "معرف الاختبار غير صحيح"
             });
         }
 
-        // التحقق من السؤال الاختياري
-        if (type === "multiple_choice") {
-            if (
-                !Array.isArray(options) ||
-                options.length !== 4 ||
-                options.some(option =>
-                    typeof option !== "string" || !option.trim()
-                ) ||
-                !Number.isInteger(correctAnswer) ||
-                correctAnswer < 0 ||
-                correctAnswer > 3
-            ) {
-                return res.status(400).json({
-                    message: "السؤال الاختياري يحتاج إلى أربعة اختيارات وتحديد الإجابة الصحيحة"
-                });
-            }
-        }
-
-        // التحقق من السؤال المقالي
-        if (type === "essay") {
-            if (
-                (modelAnswer !== undefined &&
-                    typeof modelAnswer !== "string") ||
-                (options !== undefined &&
-                    !Array.isArray(options))
-            ) {
-                return res.status(400).json({
-                    message: "بيانات السؤال المقالي غير صحيحة"
-                });
-            }
-        }
-
-        const exam = await Exam.findById(req.params.id);
+        const exam = await Exam.findById(id);
 
         if (!exam) {
             return res.status(404).json({
@@ -197,33 +171,91 @@ router.post("/:id/questions", auth, adminOnly, async (req, res) => {
             });
         }
 
-        const questionData = {
+        if (!questionText || !questionText.trim()) {
+            return res.status(400).json({
+                message: "نص السؤال مطلوب"
+            });
+        }
+
+        const questionType = type || "multiple_choice";
+
+        if (!["multiple_choice", "essay"].includes(questionType)) {
+            return res.status(400).json({
+                message: "نوع السؤال غير صحيح"
+            });
+        }
+
+        const questionMarks = Number(marks || 1);
+
+        if (
+            !Number.isInteger(questionMarks) ||
+            questionMarks < 1
+        ) {
+            return res.status(400).json({
+                message: "درجة السؤال يجب أن تكون رقمًا صحيحًا أكبر من صفر"
+            });
+        }
+
+        let questionData = {
             exam: exam._id,
             questionText: questionText.trim(),
-            type,
-            marks: marks || 1
+            type: questionType,
+            marks: questionMarks
         };
 
-        if (type === "multiple_choice") {
-            questionData.options = options.map(option => option.trim());
-            questionData.correctAnswer = correctAnswer;
+        if (questionType === "multiple_choice") {
+            if (
+                !Array.isArray(options) ||
+                options.length !== 4 ||
+                options.some(option =>
+                    typeof option !== "string" ||
+                    !option.trim()
+                )
+            ) {
+                return res.status(400).json({
+                    message: "يجب إدخال أربعة اختيارات غير فارغة"
+                });
+            }
+
+            const answer = Number(correctAnswer);
+
+            if (
+                !Number.isInteger(answer) ||
+                answer < 0 ||
+                answer > 3
+            ) {
+                return res.status(400).json({
+                    message: "يجب تحديد الإجابة الصحيحة"
+                });
+            }
+
+            questionData.options = options.map(option =>
+                option.trim()
+            );
+
+            questionData.correctAnswer = answer;
+            questionData.modelAnswer = "";
+
         } else {
             questionData.options = [];
-            questionData.modelAnswer = modelAnswer
-                ? modelAnswer.trim()
-                : "";
+            questionData.modelAnswer =
+                typeof modelAnswer === "string"
+                    ? modelAnswer.trim()
+                    : "";
         }
 
         const question = await Question.create(questionData);
 
         exam.questions.push(question._id);
-        exam.totalMarks += question.marks;
+
+        exam.totalMarks = exam.questions.length === 1
+            ? questionMarks
+            : exam.totalMarks + questionMarks;
 
         await exam.save();
 
         res.status(201).json({
             message: "تمت إضافة السؤال بنجاح",
-
             question: {
                 _id: question._id,
                 questionText: question.questionText,
@@ -231,7 +263,6 @@ router.post("/:id/questions", auth, adminOnly, async (req, res) => {
                 options: question.options,
                 marks: question.marks
             },
-
             totalMarks: exam.totalMarks
         });
 
@@ -247,13 +278,15 @@ router.post("/:id/questions", auth, adminOnly, async (req, res) => {
 // نشر الاختبار
 router.patch("/:id/publish", auth, adminOnly, async (req, res) => {
     try {
-        if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+        const { id } = req.params;
+
+        if (!mongoose.Types.ObjectId.isValid(id)) {
             return res.status(400).json({
                 message: "معرف الاختبار غير صحيح"
             });
         }
 
-        const exam = await Exam.findById(req.params.id);
+        const exam = await Exam.findById(id);
 
         if (!exam) {
             return res.status(404).json({
@@ -261,15 +294,9 @@ router.patch("/:id/publish", auth, adminOnly, async (req, res) => {
             });
         }
 
-        if (exam.questions.length === 0 || exam.totalMarks <= 0) {
+        if (!exam.questions || exam.questions.length === 0) {
             return res.status(400).json({
-                message: "أضف سؤالًا واحدًا على الأقل قبل نشر الاختبار"
-            });
-        }
-
-        if (exam.passingMarks > exam.totalMarks) {
-            return res.status(400).json({
-                message: "درجة النجاح لا يمكن أن تتجاوز الدرجة النهائية"
+                message: "لا يمكن نشر اختبار بدون أسئلة"
             });
         }
 
@@ -287,6 +314,178 @@ router.patch("/:id/publish", auth, adminOnly, async (req, res) => {
 
         res.status(500).json({
             message: "حدث خطأ أثناء نشر الاختبار"
+        });
+    }
+});
+
+// إرسال إجابات الطالب
+router.post("/:id/submit", auth, async (req, res) => {
+    try {
+        const { id } = req.params;
+        const { answers } = req.body;
+
+        const studentId = req.user.id || req.user._id;
+
+        if (!mongoose.Types.ObjectId.isValid(id)) {
+            return res.status(400).json({
+                message: "معرف الاختبار غير صحيح"
+            });
+        }
+
+        if (!studentId ||
+            !mongoose.Types.ObjectId.isValid(studentId)) {
+            return res.status(401).json({
+                message: "تعذر تحديد حساب الطالب"
+            });
+        }
+
+        if (!Array.isArray(answers)) {
+            return res.status(400).json({
+                message: "الإجابات غير صحيحة"
+            });
+        }
+
+        const exam = await Exam.findOne({
+            _id: id,
+            isPublished: true
+        }).populate("questions");
+
+        if (!exam) {
+            return res.status(404).json({
+                message: "الاختبار غير موجود أو غير منشور"
+            });
+        }
+
+        const questionMap = new Map();
+
+        for (const question of exam.questions) {
+            questionMap.set(
+                question._id.toString(),
+                question
+            );
+        }
+
+        const submittedIds = new Set();
+
+        for (const answer of answers) {
+            if (
+                !answer ||
+                !mongoose.Types.ObjectId.isValid(answer.questionId)
+            ) {
+                return res.status(400).json({
+                    message: "يوجد معرف سؤال غير صحيح"
+                });
+            }
+
+            const questionId = answer.questionId.toString();
+
+            if (
+                !questionMap.has(questionId) ||
+                submittedIds.has(questionId)
+            ) {
+                return res.status(400).json({
+                    message: "يوجد سؤال غير تابع للاختبار أو مكرر"
+                });
+            }
+
+            submittedIds.add(questionId);
+        }
+
+        let autoScore = 0;
+        let maxScore = 0;
+        let essayCount = 0;
+
+        const savedAnswers = exam.questions.map(question => {
+            maxScore += question.marks;
+
+            const submittedAnswer = answers.find(
+                answer =>
+                    answer.questionId.toString() ===
+                    question._id.toString()
+            );
+
+            if (question.type === "multiple_choice") {
+                const selectedOption =
+                    submittedAnswer &&
+                    Number.isInteger(submittedAnswer.selectedOption)
+                        ? submittedAnswer.selectedOption
+                        : null;
+
+                const isCorrect =
+                    selectedOption !== null &&
+                    selectedOption >= 0 &&
+                    selectedOption < question.options.length &&
+                    selectedOption === question.correctAnswer;
+
+                const marksAwarded = isCorrect
+                    ? question.marks
+                    : 0;
+
+                autoScore += marksAwarded;
+
+                return {
+                    question: question._id,
+                    selectedOption,
+                    textAnswer: "",
+                    isCorrect,
+                    marksAwarded,
+                    isGraded: true
+                };
+            }
+
+            essayCount++;
+
+            const textAnswer =
+                submittedAnswer &&
+                typeof submittedAnswer.textAnswer === "string"
+                    ? submittedAnswer.textAnswer.trim()
+                    : "";
+
+            return {
+                question: question._id,
+                selectedOption: null,
+                textAnswer,
+                isCorrect: false,
+                marksAwarded: 0,
+                isGraded: false
+            };
+        });
+
+        const attempt = await ExamAttempt.create({
+            exam: exam._id,
+            student: studentId,
+            answers: savedAnswers,
+            autoScore,
+            totalScore: autoScore,
+            maxScore,
+            essayCount,
+            status: essayCount > 0
+                ? "pending_review"
+                : "graded",
+            submittedAt: new Date()
+        });
+
+        res.status(201).json({
+            message: essayCount > 0
+                ? "تم إرسال الاختبار، وفي انتظار تصحيح الأسئلة المقالية"
+                : "تم إرسال الاختبار وتصحيحه بنجاح",
+
+            attempt: {
+                _id: attempt._id,
+                autoScore: attempt.autoScore,
+                totalScore: attempt.totalScore,
+                maxScore: attempt.maxScore,
+                essayCount: attempt.essayCount,
+                status: attempt.status,
+                submittedAt: attempt.submittedAt
+            }
+        });
+
+    } catch (error) {
+        console.error("Submit Exam Error:", error);
+
+        res.status(500).json({
+            message: "حدث خطأ أثناء إرسال الإجابات"
         });
     }
 });
