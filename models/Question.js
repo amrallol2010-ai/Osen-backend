@@ -13,19 +13,41 @@ const questionSchema = new mongoose.Schema({
         trim: true
     },
 
-    options: [{
+    type: {
         type: String,
+        enum: ["multiple_choice", "essay"],
+        default: "multiple_choice",
         required: true
-    }],
+    },
 
+    // اختيارات السؤال الاختياري
+    options: {
+        type: [{
+            type: String,
+            trim: true
+        }],
+        default: []
+    },
+
+    // رقم الإجابة الصحيحة (يبدأ من صفر)
     correctAnswer: {
         type: Number,
-        required: true
+        required: function () {
+            return this.type === "multiple_choice";
+        }
+    },
+
+    // إجابة نموذجية اختيارية للسؤال المقالي
+    modelAnswer: {
+        type: String,
+        default: "",
+        trim: true
     },
 
     marks: {
         type: Number,
-        default: 1
+        default: 1,
+        min: 1
     }
 });
 
