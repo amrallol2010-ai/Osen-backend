@@ -8,7 +8,6 @@ const app = express();
 app.use(cors());
 app.use(express.json());
 
-// الاتصال بقاعدة البيانات
 let mongoConnectionPromise;
 
 const connectDB = async () => {
@@ -32,14 +31,12 @@ const connectDB = async () => {
     await mongoConnectionPromise;
 };
 
-// الصفحة الرئيسية
 app.get("/", (req, res) => {
     res.json({
         message: "OSEN English Academy Backend is Running 🚀"
     });
 });
 
-// التأكد من اتصال قاعدة البيانات قبل تشغيل مسارات API
 app.use("/api", async (req, res, next) => {
     try {
         await connectDB();
@@ -55,25 +52,22 @@ app.use("/api", async (req, res, next) => {
     }
 });
 
-// استدعاء الملفات
+// استدعاء المسارات
 const auth = require("./middleware/auth");
 const User = require("./models/User");
 
-// مسارات الحسابات
 const authRoutes = require("./routes/authRoutes");
-app.use("/api/auth", authRoutes);
-
-// مسارات الكورسات
 const courseRoutes = require("./routes/courseRoutes");
-app.use("/api/courses", courseRoutes);
-
-// مسارات المحاضرات
 const lessonRoutes = require("./routes/lessonRoutes");
-app.use("/api/lessons", lessonRoutes);
-
-// مسارات الاشتراكات
 const enrollmentRoutes = require("./routes/enrollmentRoutes");
+const uploadRoutes = require("./routes/uploadRoutes");
+
+// ربط المسارات
+app.use("/api/auth", authRoutes);
+app.use("/api/courses", courseRoutes);
+app.use("/api/lessons", lessonRoutes);
 app.use("/api/enrollments", enrollmentRoutes);
+app.use("/api/upload", uploadRoutes);
 
 // بيانات المستخدم الحالي
 app.get("/api/auth/me", auth, async (req, res) => {
@@ -87,9 +81,7 @@ app.get("/api/auth/me", auth, async (req, res) => {
             });
         }
 
-        res.json({
-            user
-        });
+        res.json({ user });
 
     } catch (error) {
         console.error("Get user error:", error.message);
@@ -123,5 +115,4 @@ app.use((error, req, res, next) => {
     });
 });
 
-// تصدير التطبيق إلى Vercel
 module.exports = app;
