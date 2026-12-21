@@ -1,4 +1,3 @@
-
 const express = require("express");
 const mongoose = require("mongoose");
 
@@ -92,7 +91,7 @@ router.get("/course/:courseId", async (req, res) => {
     }
 });
 
-// عرض اختبار منشور للطالب دون الإجابات الصحيحة
+// عرض اختبار منشور للطالب دون الإجابات الصحيحة أو النموذجية
 router.get("/:id", auth, async (req, res) => {
     try {
         if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
@@ -106,7 +105,7 @@ router.get("/:id", auth, async (req, res) => {
             isPublished: true
         }).populate({
             path: "questions",
-            select: "questionText options marks"
+            select: "questionText type options marks"
         });
 
         if (!exam) {
@@ -131,25 +130,57 @@ router.post("/:id/questions", auth, adminOnly, async (req, res) => {
     try {
         const {
             questionText,
+            type = "multiple_choice",
             options,
             correctAnswer,
+            modelAnswer,
             marks
         } = req.body;
 
+        // التحقق من صحة البيانات الأساسية
         if (
             !mongoose.Types.ObjectId.isValid(req.params.id) ||
-            !questionText ||
-            !Array.isArray(options) ||
-            options.length < 2 ||
-            options.some(option => typeof option !== "string" || !option.trim()) ||
-            !Number.isInteger(correctAnswer) ||
-            correctAnswer < 0 ||
-            correctAnswer >= options.length ||
-            (marks !== undefined && (!Number.isFinite(marks) || marks <= 0))
+            typeof questionText !== "string" ||
+            !questionText.trim() ||
+            !["multiple_choice", "essay"].includes(type) ||
+            (marks !== undefined &&
+                (!Number.isFinite(marks) || marks <= 0))
         ) {
             return res.status(400).json({
                 message: "بيانات السؤال غير صحيحة"
             });
+        }
+
+        // التحقق من السؤال الاختياري
+        if (type === "multiple_choice") {
+            if (
+                !Array.isArray(options) ||
+                options.length !== 4 ||
+                options.some(option =>
+                    typeof option !== "string" || !option.trim()
+                ) ||
+                !Number.isInteger(correctAnswer) ||
+                correctAnswer < 0 ||
+                correctAnswer > 3
+            ) {
+                return res.status(400).json({
+                    message: "السؤال الاختياري يحتاج إلى أربعة اختيارات وتحديد الإجابة الصحيحة"
+                });
+            }
+        }
+
+        // التحقق من السؤال المقالي
+        if (type === "essay") {
+            if (
+                (modelAnswer !== undefined &&
+                    typeof modelAnswer !== "string") ||
+                (options !== undefined &&
+                    !Array.isArray(options))
+            ) {
+                return res.status(400).json({
+                    message: "بيانات السؤال المقالي غير صحيحة"
+                });
+            }
         }
 
         const exam = await Exam.findById(req.params.id);
@@ -166,13 +197,24 @@ router.post("/:id/questions", auth, adminOnly, async (req, res) => {
             });
         }
 
-        const question = await Question.create({
+        const questionData = {
             exam: exam._id,
-            questionText,
-            options,
-            correctAnswer,
+            questionText: questionText.trim(),
+            type,
             marks: marks || 1
-        });
+        };
+
+        if (type === "multiple_choice") {
+            questionData.options = options.map(option => option.trim());
+            questionData.correctAnswer = correctAnswer;
+        } else {
+            questionData.options = [];
+            questionData.modelAnswer = modelAnswer
+                ? modelAnswer.trim()
+                : "";
+        }
+
+        const question = await Question.create(questionData);
 
         exam.questions.push(question._id);
         exam.totalMarks += question.marks;
@@ -181,12 +223,15 @@ router.post("/:id/questions", auth, adminOnly, async (req, res) => {
 
         res.status(201).json({
             message: "تمت إضافة السؤال بنجاح",
+
             question: {
                 _id: question._id,
                 questionText: question.questionText,
+                type: question.type,
                 options: question.options,
                 marks: question.marks
             },
+
             totalMarks: exam.totalMarks
         });
 
