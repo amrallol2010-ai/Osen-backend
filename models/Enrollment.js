@@ -24,6 +24,12 @@ const enrollmentSchema = new mongoose.Schema({
         default: ""
     },
 
+    transactionReference: {
+        type: String,
+        default: "",
+        trim: true
+    },
+
     paymentProof: {
         type: String,
         default: ""
