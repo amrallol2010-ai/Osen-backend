@@ -8,6 +8,53 @@ const app = express();
 app.use(cors());
 app.use(express.json());
 
+// الاتصال بقاعدة البيانات
+let mongoConnectionPromise;
+
+const connectDB = async () => {
+    if (mongoose.connection.readyState === 1) {
+        return;
+    }
+
+    if (!process.env.MONGO_URI) {
+        throw new Error("MONGO_URI is missing");
+    }
+
+    if (!mongoConnectionPromise) {
+        mongoConnectionPromise = mongoose.connect(
+            process.env.MONGO_URI
+        ).catch((error) => {
+            mongoConnectionPromise = null;
+            throw error;
+        });
+    }
+
+    await mongoConnectionPromise;
+};
+
+// الصفحة الرئيسية
+app.get("/", (req, res) => {
+    res.json({
+        message: "OSEN English Academy Backend is Running 🚀"
+    });
+});
+
+// التأكد من اتصال قاعدة البيانات قبل تشغيل مسارات API
+app.use("/api", async (req, res, next) => {
+    try {
+        await connectDB();
+        next();
+    } catch (error) {
+        console.error("Database connection error:", error.message);
+
+        res.status(503).json({
+            server: "Online",
+            database: "Disconnected",
+            error: "Database connection failed"
+        });
+    }
+});
+
 // استدعاء الملفات
 const auth = require("./middleware/auth");
 const User = require("./models/User");
@@ -45,17 +92,12 @@ app.get("/api/auth/me", auth, async (req, res) => {
         });
 
     } catch (error) {
+        console.error("Get user error:", error.message);
+
         res.status(500).json({
             message: "حدث خطأ أثناء جلب بيانات المستخدم"
         });
     }
-});
-
-// الصفحة الرئيسية
-app.get("/", (req, res) => {
-    res.json({
-        message: "OSEN English Academy Backend is Running 🚀"
-    });
 });
 
 // حالة السيرفر وقاعدة البيانات
@@ -68,17 +110,18 @@ app.get("/api/status", (req, res) => {
     });
 });
 
-// تشغيل السيرفر
-const PORT = process.env.PORT || 3000;
+// معالجة الأخطاء
+app.use((error, req, res, next) => {
+    console.error("Server error:", error);
 
-mongoose.connect(process.env.MONGO_URI)
-    .then(() => {
-        console.log("MongoDB Connected Successfully");
+    if (res.headersSent) {
+        return next(error);
+    }
 
-        app.listen(PORT, () => {
-            console.log(`Server running on port ${PORT}`);
-        });
-    })
-    .catch((error) => {
-        console.error("Database connection error:", error.message);
+    res.status(500).json({
+        message: "حدث خطأ داخلي في السيرفر"
     });
+});
+
+// تصدير التطبيق إلى Vercel
+module.exports = app;
