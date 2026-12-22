@@ -69,6 +69,7 @@ router.post("/", auth, async (req, res) => {
 
             existingEnrollment.status = "approved";
             existingEnrollment.paymentMethod = "";
+            existingEnrollment.senderPhone = "";
             existingEnrollment.transactionReference = "";
             existingEnrollment.paymentProof = "";
             existingEnrollment.updatedAt = new Date();
@@ -110,7 +111,7 @@ router.post("/payment-request", auth, async (req, res) => {
         const {
             course,
             paymentMethod,
-            transactionReference,
+            senderPhone,
             paymentProof
         } = req.body;
 
@@ -133,16 +134,18 @@ router.post("/payment-request", auth, async (req, res) => {
             });
         }
 
+        // التحقق من رقم الهاتف أو المحفظة
         if (
-            !transactionReference ||
-            typeof transactionReference !== "string" ||
-            !transactionReference.trim()
+            !senderPhone ||
+            typeof senderPhone !== "string" ||
+            !/^01[0125][0-9]{8}$/.test(senderPhone.trim())
         ) {
             return res.status(400).json({
-                message: "يرجى كتابة رقم العملية"
+                message: "يرجى إدخال رقم هاتف مصري صحيح"
             });
         }
 
+        // التحقق من إيصال الدفع
         if (
             !paymentProof ||
             typeof paymentProof !== "string" ||
@@ -192,8 +195,7 @@ router.post("/payment-request", auth, async (req, res) => {
 
         enrollment.status = "pending";
         enrollment.paymentMethod = paymentMethod;
-        enrollment.transactionReference =
-            transactionReference.trim();
+        enrollment.senderPhone = senderPhone.trim();
         enrollment.paymentProof = paymentProof;
         enrollment.updatedAt = new Date();
 
