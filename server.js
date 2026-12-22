@@ -63,6 +63,7 @@ const enrollmentRoutes = require("./routes/enrollmentRoutes");
 const uploadRoutes = require("./routes/uploadRoutes");
 const examRoutes = require("./routes/examRoutes");
 const notificationRoutes = require("./routes/notificationRoutes");
+const examAttemptRoutes = require("./routes/examAttemptRoutes");
 
 // ربط المسارات
 app.use("/api/auth", authRoutes);
@@ -72,6 +73,7 @@ app.use("/api/enrollments", enrollmentRoutes);
 app.use("/api/upload", uploadRoutes);
 app.use("/api/exams", examRoutes);
 app.use("/api/notifications", notificationRoutes);
+app.use("/api/exam-attempts", examAttemptRoutes);
 
 // بيانات المستخدم الحالي
 app.get("/api/auth/me", auth, async (req, res) => {
