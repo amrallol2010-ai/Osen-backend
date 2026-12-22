@@ -1,19 +1,45 @@
 const express = require("express");
 const mongoose = require("mongoose");
+
 const Course = require("../models/Course");
+const User = require("../models/User");
+const Notification = require("../models/Notification");
+
 const auth = require("../middleware/auth");
 
 const router = express.Router();
 
 // التحقق من صلاحية المدير
 const adminOnly = (req, res, next) => {
-    if (req.user.role !== "admin") {
+    if (!req.user || req.user.role !== "admin") {
         return res.status(403).json({
             message: "غير مسموح لك بتنفيذ هذه العملية"
         });
     }
 
     next();
+};
+
+// إنشاء إشعار لجميع الطلاب
+const notifyAllStudents = async (course) => {
+    const students = await User.find({
+        role: "student"
+    }).select("_id");
+
+    if (!students.length) {
+        return;
+    }
+
+    const notifications = students.map(student => ({
+        user: student._id,
+        title: "كورس جديد متاح الآن 🎉",
+        message: `تم نشر كورس جديد: ${course.title}. يمكنك الدخول لمشاهدة تفاصيل الكورس.`,
+        type: "course",
+        link: `course-details.html?id=${course._id}`,
+        isRead: false
+    }));
+
+    await Notification.insertMany(notifications);
 };
 
 // عرض جميع الكورسات المنشورة
@@ -26,6 +52,8 @@ router.get("/", async (req, res) => {
         res.json(courses);
 
     } catch (error) {
+        console.error("Get Courses Error:", error);
+
         res.status(500).json({
             message: "حدث خطأ أثناء جلب الكورسات"
         });
@@ -55,6 +83,8 @@ router.get("/:id", async (req, res) => {
         res.json(course);
 
     } catch (error) {
+        console.error("Get Course Error:", error);
+
         res.status(500).json({
             message: "حدث خطأ أثناء جلب الكورس"
         });
@@ -92,12 +122,26 @@ router.post("/", auth, adminOnly, async (req, res) => {
             isPublished: Boolean(isPublished)
         });
 
+        // إرسال إشعارات إذا تم نشر الكورس مباشرة
+        if (course.isPublished) {
+            try {
+                await notifyAllStudents(course);
+            } catch (notificationError) {
+                console.error(
+                    "Course Notification Error:",
+                    notificationError
+                );
+            }
+        }
+
         res.status(201).json({
             message: "تم إضافة الكورس بنجاح",
             course
         });
 
     } catch (error) {
+        console.error("Add Course Error:", error);
+
         res.status(500).json({
             message: "حدث خطأ أثناء إضافة الكورس"
         });
@@ -136,6 +180,19 @@ router.put("/:id", auth, adminOnly, async (req, res) => {
             updates.price = 0;
         }
 
+        // معرفة حالة النشر قبل التعديل
+        const oldCourse = await Course.findById(
+            req.params.id
+        );
+
+        if (!oldCourse) {
+            return res.status(404).json({
+                message: "الكورس غير موجود"
+            });
+        }
+
+        const wasPublished = oldCourse.isPublished;
+
         const course = await Course.findByIdAndUpdate(
             req.params.id,
             updates,
@@ -145,10 +202,16 @@ router.put("/:id", auth, adminOnly, async (req, res) => {
             }
         );
 
-        if (!course) {
-            return res.status(404).json({
-                message: "الكورس غير موجود"
-            });
+        // إرسال إشعار عند نشر الكورس لأول مرة
+        if (!wasPublished && course.isPublished) {
+            try {
+                await notifyAllStudents(course);
+            } catch (notificationError) {
+                console.error(
+                    "Course Notification Error:",
+                    notificationError
+                );
+            }
         }
 
         res.json({
@@ -157,6 +220,8 @@ router.put("/:id", auth, adminOnly, async (req, res) => {
         });
 
     } catch (error) {
+        console.error("Update Course Error:", error);
+
         res.status(500).json({
             message: "حدث خطأ أثناء تعديل الكورس"
         });
@@ -187,6 +252,8 @@ router.delete("/:id", auth, adminOnly, async (req, res) => {
         });
 
     } catch (error) {
+        console.error("Delete Course Error:", error);
+
         res.status(500).json({
             message: "حدث خطأ أثناء حذف الكورس"
         });
