@@ -341,7 +341,6 @@ router.patch("/:id/publish", auth, adminOnly, async (req, res) => {
 
         await exam.save();
 
-        // إرسال إشعارات للطلاب المشتركين
         try {
             await notifyEnrolledStudents(exam);
         } catch (notificationError) {
@@ -513,6 +512,25 @@ router.post("/:id/submit", auth, async (req, res) => {
                 : "graded",
             submittedAt: new Date()
         });
+
+        // إرسال إشعار النتيجة إذا كان التصحيح تلقائيًا
+        if (essayCount === 0) {
+            try {
+                await Notification.create({
+                    user: studentId,
+                    title: "ظهرت نتيجة امتحانك 🎉",
+                    message: `تم تصحيح امتحان ${exam.title}. حصلت على ${autoScore} من ${maxScore} درجة.`,
+                    type: "result",
+                    link: "dashboard.html",
+                    isRead: false
+                });
+            } catch (notificationError) {
+                console.error(
+                    "Exam Result Notification Error:",
+                    notificationError
+                );
+            }
+        }
 
         res.status(201).json({
             message: essayCount > 0
