@@ -3,19 +3,52 @@ const mongoose = require("mongoose");
 
 const Lesson = require("../models/Lesson");
 const Course = require("../models/Course");
+const Enrollment = require("../models/Enrollment");
+const Notification = require("../models/Notification");
+
 const auth = require("../middleware/auth");
 
 const router = express.Router();
 
 // التحقق من صلاحية المدير
 const adminOnly = (req, res, next) => {
-    if (req.user.role !== "admin") {
+    if (!req.user || req.user.role !== "admin") {
         return res.status(403).json({
             message: "غير مسموح لك بتنفيذ هذه العملية"
         });
     }
 
     next();
+};
+
+// إشعار الطلاب المشتركين في الكورس
+const notifyEnrolledStudents = async (lesson) => {
+    const enrollments = await Enrollment.find({
+        course: lesson.course,
+        status: "approved"
+    }).select("student");
+
+    if (!enrollments.length) {
+        return;
+    }
+
+    // إزالة التكرار في حالة وجود أكثر من طلب لنفس الطالب
+    const studentIds = [
+        ...new Set(
+            enrollments.map(item => item.student.toString())
+        )
+    ];
+
+    const notifications = studentIds.map(studentId => ({
+        user: studentId,
+        title: "محاضرة جديدة متاحة 🎓",
+        message: `تمت إضافة محاضرة جديدة: ${lesson.title}`,
+        type: "lesson",
+        link: `watch.html?id=${lesson._id}`,
+        isRead: false
+    }));
+
+    await Notification.insertMany(notifications);
 };
 
 // عرض محاضرات كورس معين
@@ -37,6 +70,8 @@ router.get("/course/:courseId", async (req, res) => {
         res.json(lessons);
 
     } catch (error) {
+        console.error("Get Lessons Error:", error);
+
         res.status(500).json({
             message: "حدث خطأ أثناء جلب المحاضرات"
         });
@@ -66,6 +101,8 @@ router.get("/:id", async (req, res) => {
         res.json(lesson);
 
     } catch (error) {
+        console.error("Get Lesson Error:", error);
+
         res.status(500).json({
             message: "حدث خطأ أثناء جلب المحاضرة"
         });
@@ -117,12 +154,26 @@ router.post("/", auth, adminOnly, async (req, res) => {
             isPublished: Boolean(isPublished)
         });
 
+        // إرسال إشعار إذا كانت المحاضرة منشورة
+        if (lesson.isPublished) {
+            try {
+                await notifyEnrolledStudents(lesson);
+            } catch (notificationError) {
+                console.error(
+                    "Lesson Notification Error:",
+                    notificationError
+                );
+            }
+        }
+
         res.status(201).json({
             message: "تم إضافة المحاضرة بنجاح",
             lesson
         });
 
     } catch (error) {
+        console.error("Add Lesson Error:", error);
+
         res.status(500).json({
             message: "حدث خطأ أثناء إضافة المحاضرة"
         });
@@ -156,6 +207,19 @@ router.put("/:id", auth, adminOnly, async (req, res) => {
             }
         });
 
+        // جلب المحاضرة قبل التعديل
+        const oldLesson = await Lesson.findById(
+            req.params.id
+        );
+
+        if (!oldLesson) {
+            return res.status(404).json({
+                message: "المحاضرة غير موجودة"
+            });
+        }
+
+        const wasPublished = oldLesson.isPublished;
+
         const lesson = await Lesson.findByIdAndUpdate(
             req.params.id,
             updates,
@@ -165,10 +229,16 @@ router.put("/:id", auth, adminOnly, async (req, res) => {
             }
         );
 
-        if (!lesson) {
-            return res.status(404).json({
-                message: "المحاضرة غير موجودة"
-            });
+        // إرسال إشعار عند نشر المحاضرة لأول مرة
+        if (!wasPublished && lesson.isPublished) {
+            try {
+                await notifyEnrolledStudents(lesson);
+            } catch (notificationError) {
+                console.error(
+                    "Lesson Notification Error:",
+                    notificationError
+                );
+            }
         }
 
         res.json({
@@ -177,6 +247,8 @@ router.put("/:id", auth, adminOnly, async (req, res) => {
         });
 
     } catch (error) {
+        console.error("Update Lesson Error:", error);
+
         res.status(500).json({
             message: "حدث خطأ أثناء تعديل المحاضرة"
         });
@@ -207,6 +279,8 @@ router.delete("/:id", auth, adminOnly, async (req, res) => {
         });
 
     } catch (error) {
+        console.error("Delete Lesson Error:", error);
+
         res.status(500).json({
             message: "حدث خطأ أثناء حذف المحاضرة"
         });
