@@ -24,6 +24,12 @@ const enrollmentSchema = new mongoose.Schema({
         default: ""
     },
 
+    senderPhone: {
+        type: String,
+        default: "",
+        trim: true
+    },
+
     transactionReference: {
         type: String,
         default: "",
