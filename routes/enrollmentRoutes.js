@@ -3,6 +3,8 @@ const mongoose = require("mongoose");
 
 const Enrollment = require("../models/Enrollment");
 const Course = require("../models/Course");
+const Notification = require("../models/Notification");
+
 const auth = require("../middleware/auth");
 
 const router = express.Router();
@@ -134,7 +136,6 @@ router.post("/payment-request", auth, async (req, res) => {
             });
         }
 
-        // التحقق من رقم الهاتف أو المحفظة
         if (
             !senderPhone ||
             typeof senderPhone !== "string" ||
@@ -145,7 +146,6 @@ router.post("/payment-request", auth, async (req, res) => {
             });
         }
 
-        // التحقق من إيصال الدفع
         if (
             !paymentProof ||
             typeof paymentProof !== "string" ||
@@ -272,17 +272,9 @@ router.patch("/:id/status", auth, adminOnly, async (req, res) => {
             });
         }
 
-        const enrollment = await Enrollment.findByIdAndUpdate(
-            req.params.id,
-            {
-                status,
-                updatedAt: new Date()
-            },
-            {
-                new: true,
-                runValidators: true
-            }
-        );
+        const enrollment = await Enrollment.findById(
+            req.params.id
+        ).populate("course", "title");
 
         if (!enrollment) {
             return res.status(404).json({
@@ -290,10 +282,40 @@ router.patch("/:id/status", auth, adminOnly, async (req, res) => {
             });
         }
 
+        const oldStatus = enrollment.status;
+
+        enrollment.status = status;
+        enrollment.updatedAt = new Date();
+
+        await enrollment.save();
+
+        // إنشاء إشعار عند تغيير حالة الطلب
+        if (oldStatus !== status) {
+            const courseName = enrollment.course?.title || "الكورس";
+
+            await Notification.create({
+                user: enrollment.student,
+                title: status === "approved"
+                    ? "تم قبول اشتراكك 🎉"
+                    : "تم رفض طلب الاشتراك",
+
+                message: status === "approved"
+                    ? `تمت الموافقة على اشتراكك في كورس ${courseName}. يمكنك الآن بدء التعلم.`
+                    : `نأسف، تم رفض طلب اشتراكك في كورس ${courseName}. يمكنك التواصل مع الإدارة لمعرفة التفاصيل.`,
+
+                type: "enrollment",
+
+                link: "dashboard.html",
+
+                isRead: false
+            });
+        }
+
         res.json({
             message: status === "approved"
                 ? "تمت الموافقة على الاشتراك"
                 : "تم رفض الاشتراك",
+
             enrollment
         });
 
