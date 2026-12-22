@@ -5,6 +5,8 @@ const Exam = require("../models/Exam");
 const Question = require("../models/Question");
 const Course = require("../models/Course");
 const ExamAttempt = require("../models/ExamAttempt");
+const Enrollment = require("../models/Enrollment");
+const Notification = require("../models/Notification");
 
 const auth = require("../middleware/auth");
 
@@ -19,6 +21,35 @@ const adminOnly = (req, res, next) => {
     }
 
     next();
+};
+
+// إرسال إشعار للطلاب المشتركين في الكورس
+const notifyEnrolledStudents = async (exam) => {
+    const enrollments = await Enrollment.find({
+        course: exam.course,
+        status: "approved"
+    }).select("student");
+
+    if (!enrollments.length) {
+        return;
+    }
+
+    const studentIds = [
+        ...new Set(
+            enrollments.map(item => item.student.toString())
+        )
+    ];
+
+    const notifications = studentIds.map(studentId => ({
+        user: studentId,
+        title: "امتحان جديد متاح 📝",
+        message: `تم نشر امتحان جديد: ${exam.title}. يمكنك الدخول وحل الامتحان الآن.`,
+        type: "exam",
+        link: `exams.html?course=${exam.course}`,
+        isRead: false
+    }));
+
+    await Notification.insertMany(notifications);
 };
 
 // إنشاء اختبار جديد
@@ -300,9 +331,25 @@ router.patch("/:id/publish", auth, adminOnly, async (req, res) => {
             });
         }
 
+        if (exam.isPublished) {
+            return res.status(400).json({
+                message: "الاختبار منشور بالفعل"
+            });
+        }
+
         exam.isPublished = true;
 
         await exam.save();
+
+        // إرسال إشعارات للطلاب المشتركين
+        try {
+            await notifyEnrolledStudents(exam);
+        } catch (notificationError) {
+            console.error(
+                "Exam Notification Error:",
+                notificationError
+            );
+        }
 
         res.json({
             message: "تم نشر الاختبار بنجاح",
@@ -332,8 +379,10 @@ router.post("/:id/submit", auth, async (req, res) => {
             });
         }
 
-        if (!studentId ||
-            !mongoose.Types.ObjectId.isValid(studentId)) {
+        if (
+            !studentId ||
+            !mongoose.Types.ObjectId.isValid(studentId)
+        ) {
             return res.status(401).json({
                 message: "تعذر تحديد حساب الطالب"
             });
