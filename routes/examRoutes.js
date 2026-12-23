@@ -132,7 +132,7 @@ router.get("/course/:courseId", async (req, res) => {
     }
 });
 
-// عرض اختبار معين
+// عرض اختبار معين بدون كشف الإجابات الصحيحة
 router.get("/:id", async (req, res) => {
     try {
         const { id } = req.params;
@@ -364,7 +364,7 @@ router.patch("/:id/publish", auth, adminOnly, async (req, res) => {
     }
 });
 
-// إرسال إجابات الطالب
+// إرسال إجابات الطالب وحفظ المحاولة وإرجاع المراجعة
 router.post("/:id/submit", auth, async (req, res) => {
     try {
         const { id } = req.params;
@@ -404,6 +404,7 @@ router.post("/:id/submit", auth, async (req, res) => {
             });
         }
 
+        // تجهيز الأسئلة للتحقق من الإجابات
         const questionMap = new Map();
 
         for (const question of exam.questions) {
@@ -439,11 +440,15 @@ router.post("/:id/submit", auth, async (req, res) => {
             submittedIds.add(questionId);
         }
 
+        // تجهيز الإجابات والدرجات
         let autoScore = 0;
         let maxScore = 0;
         let essayCount = 0;
 
-        const savedAnswers = exam.questions.map(question => {
+        const savedAnswers = [];
+        const reviewAnswers = [];
+
+        for (const question of exam.questions) {
             maxScore += question.marks;
 
             const submittedAnswer = answers.find(
@@ -453,16 +458,31 @@ router.post("/:id/submit", auth, async (req, res) => {
             );
 
             if (question.type === "multiple_choice") {
-                const selectedOption =
+                let selectedOption = null;
+
+                if (
                     submittedAnswer &&
-                    Number.isInteger(submittedAnswer.selectedOption)
-                        ? submittedAnswer.selectedOption
-                        : null;
+                    submittedAnswer.selectedOption !== null &&
+                    submittedAnswer.selectedOption !== undefined &&
+                    submittedAnswer.selectedOption !== ""
+                ) {
+                    selectedOption = Number(
+                        submittedAnswer.selectedOption
+                    );
+
+                    if (
+                        !Number.isInteger(selectedOption) ||
+                        selectedOption < 0 ||
+                        selectedOption >= question.options.length
+                    ) {
+                        return res.status(400).json({
+                            message: "إحدى الإجابات المختارة غير صحيحة"
+                        });
+                    }
+                }
 
                 const isCorrect =
                     selectedOption !== null &&
-                    selectedOption >= 0 &&
-                    selectedOption < question.options.length &&
                     selectedOption === question.correctAnswer;
 
                 const marksAwarded = isCorrect
@@ -471,34 +491,61 @@ router.post("/:id/submit", auth, async (req, res) => {
 
                 autoScore += marksAwarded;
 
-                return {
+                savedAnswers.push({
                     question: question._id,
                     selectedOption,
                     textAnswer: "",
                     isCorrect,
                     marksAwarded,
                     isGraded: true
-                };
+                });
+
+                // بيانات المراجعة بعد التسليم فقط
+                reviewAnswers.push({
+                    questionId: question._id,
+                    questionText: question.questionText,
+                    type: "multiple_choice",
+                    options: question.options,
+                    selectedOption,
+                    correctAnswer: question.correctAnswer,
+                    isCorrect,
+                    marks: question.marks,
+                    marksAwarded,
+                    status: isCorrect ? "correct" : "wrong"
+                });
+
+            } else if (question.type === "essay") {
+                essayCount++;
+
+                const textAnswer =
+                    submittedAnswer &&
+                    typeof submittedAnswer.textAnswer === "string"
+                        ? submittedAnswer.textAnswer.trim()
+                        : "";
+
+                savedAnswers.push({
+                    question: question._id,
+                    selectedOption: null,
+                    textAnswer,
+                    isCorrect: false,
+                    marksAwarded: 0,
+                    isGraded: false
+                });
+
+                reviewAnswers.push({
+                    questionId: question._id,
+                    questionText: question.questionText,
+                    type: "essay",
+                    textAnswer,
+                    marks: question.marks,
+                    marksAwarded: 0,
+                    status: "pending_review",
+                    message: "في انتظار التصحيح"
+                });
             }
+        }
 
-            essayCount++;
-
-            const textAnswer =
-                submittedAnswer &&
-                typeof submittedAnswer.textAnswer === "string"
-                    ? submittedAnswer.textAnswer.trim()
-                    : "";
-
-            return {
-                question: question._id,
-                selectedOption: null,
-                textAnswer,
-                isCorrect: false,
-                marksAwarded: 0,
-                isGraded: false
-            };
-        });
-
+        // إنشاء محاولة جديدة دون حذف أو استبدال المحاولات السابقة
         const attempt = await ExamAttempt.create({
             exam: exam._id,
             student: studentId,
@@ -510,10 +557,13 @@ router.post("/:id/submit", auth, async (req, res) => {
             status: essayCount > 0
                 ? "pending_review"
                 : "graded",
-            submittedAt: new Date()
+            submittedAt: new Date(),
+            gradedAt: essayCount === 0
+                ? new Date()
+                : null
         });
 
-        // إرسال إشعار النتيجة إذا كان التصحيح تلقائيًا
+        // إشعار الطالب إذا لم توجد أسئلة مقالية
         if (essayCount === 0) {
             try {
                 await Notification.create({
@@ -532,6 +582,7 @@ router.post("/:id/submit", auth, async (req, res) => {
             }
         }
 
+        // إرسال النتيجة والمراجعة للطالب
         res.status(201).json({
             message: essayCount > 0
                 ? "تم إرسال الاختبار، وفي انتظار تصحيح الأسئلة المقالية"
@@ -545,6 +596,16 @@ router.post("/:id/submit", auth, async (req, res) => {
                 essayCount: attempt.essayCount,
                 status: attempt.status,
                 submittedAt: attempt.submittedAt
+            },
+
+            review: {
+                examTitle: exam.title,
+                answers: reviewAnswers,
+                autoScore,
+                totalScore: autoScore,
+                maxScore,
+                essayCount,
+                status: attempt.status
             }
         });
 
