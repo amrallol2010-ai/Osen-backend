@@ -96,6 +96,14 @@ const examAttemptSchema = new mongoose.Schema({
         default: "in_progress"
     },
 
+    // مدة الاختبار بالدقائق وقت بدء المحاولة
+    duration: {
+        type: Number,
+        required: true,
+        min: 1,
+        default: 30
+    },
+
     startedAt: {
         type: Date,
         default: Date.now
