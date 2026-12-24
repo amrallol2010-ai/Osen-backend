@@ -23,6 +23,11 @@ const adminOnly = (req, res, next) => {
     next();
 };
 
+// الحصول على معرف الطالب
+const getStudentId = (req) => {
+    return req.user.id || req.user._id;
+};
+
 // إرسال إشعار للطلاب المشتركين في الكورس
 const notifyEnrolledStudents = async (exam) => {
     const enrollments = await Enrollment.find({
@@ -52,7 +57,137 @@ const notifyEnrolledStudents = async (exam) => {
     await Notification.insertMany(notifications);
 };
 
+// تجهيز الإجابات وحفظها بنفس تنسيق ExamAttempt
+const prepareAttemptAnswers = (questions, answers = []) => {
+    const submittedAnswers = new Map();
+
+    for (const answer of answers) {
+        if (
+            answer &&
+            answer.questionId &&
+            mongoose.Types.ObjectId.isValid(answer.questionId)
+        ) {
+            submittedAnswers.set(
+                answer.questionId.toString(),
+                answer
+            );
+        }
+    }
+
+    return questions.map(question => {
+        const questionId = question._id.toString();
+        const submitted = submittedAnswers.get(questionId);
+
+        if (question.type === "multiple_choice") {
+            let selectedOption = null;
+
+            if (
+                submitted &&
+                submitted.selectedOption !== null &&
+                submitted.selectedOption !== undefined &&
+                submitted.selectedOption !== ""
+            ) {
+                const selected = Number(submitted.selectedOption);
+
+                if (
+                    Number.isInteger(selected) &&
+                    selected >= 0 &&
+                    selected < question.options.length
+                ) {
+                    selectedOption = selected;
+                }
+            }
+
+            return {
+                question: question._id,
+                type: "multiple_choice",
+                selectedOption,
+                textAnswer: "",
+                isCorrect: null,
+                awardedMarks: 0,
+                maxMarks: question.marks,
+                isGraded: false
+            };
+        }
+
+        return {
+            question: question._id,
+            type: "essay",
+            selectedOption: null,
+            textAnswer:
+                submitted &&
+                typeof submitted.textAnswer === "string"
+                    ? submitted.textAnswer
+                    : "",
+            isCorrect: null,
+            awardedMarks: 0,
+            maxMarks: question.marks,
+            isGraded: false
+        };
+    });
+};
+
+// التحقق من صحة الإجابات المرسلة
+const validateSubmittedAnswers = (answers, questionMap) => {
+    if (!Array.isArray(answers)) {
+        return "الإجابات غير صحيحة";
+    }
+
+    const submittedIds = new Set();
+
+    for (const answer of answers) {
+        if (
+            !answer ||
+            !mongoose.Types.ObjectId.isValid(answer.questionId)
+        ) {
+            return "يوجد معرف سؤال غير صحيح";
+        }
+
+        const questionId = answer.questionId.toString();
+
+        if (
+            !questionMap.has(questionId) ||
+            submittedIds.has(questionId)
+        ) {
+            return "يوجد سؤال غير تابع للاختبار أو مكرر";
+        }
+
+        submittedIds.add(questionId);
+
+        const question = questionMap.get(questionId);
+
+        if (question.type === "multiple_choice") {
+            if (
+                answer.selectedOption !== null &&
+                answer.selectedOption !== undefined &&
+                answer.selectedOption !== ""
+            ) {
+                const selectedOption = Number(answer.selectedOption);
+
+                if (
+                    !Number.isInteger(selectedOption) ||
+                    selectedOption < 0 ||
+                    selectedOption >= question.options.length
+                ) {
+                    return "إحدى الإجابات المختارة غير صحيحة";
+                }
+            }
+        } else if (
+            answer.textAnswer !== undefined &&
+            typeof answer.textAnswer !== "string"
+        ) {
+            return "إحدى الإجابات المقالية غير صحيحة";
+        }
+    }
+
+    return null;
+};
+
+
+// ==========================================
 // إنشاء اختبار جديد
+// ==========================================
+
 router.post("/", auth, adminOnly, async (req, res) => {
     try {
         const {
@@ -105,7 +240,11 @@ router.post("/", auth, adminOnly, async (req, res) => {
     }
 });
 
+
+// ==========================================
 // عرض اختبارات كورس معين
+// ==========================================
+
 router.get("/course/:courseId", async (req, res) => {
     try {
         const { courseId } = req.params;
@@ -132,7 +271,11 @@ router.get("/course/:courseId", async (req, res) => {
     }
 });
 
+
+// ==========================================
 // عرض اختبار معين بدون كشف الإجابات الصحيحة
+// ==========================================
+
 router.get("/:id", async (req, res) => {
     try {
         const { id } = req.params;
@@ -168,7 +311,215 @@ router.get("/:id", async (req, res) => {
     }
 });
 
+
+// ==========================================
+// بدء محاولة جديدة أو استكمال محاولة سابقة
+// ==========================================
+
+router.post("/:id/start", auth, async (req, res) => {
+    try {
+        const { id } = req.params;
+        const { restart } = req.body;
+
+        const studentId = getStudentId(req);
+
+        if (!mongoose.Types.ObjectId.isValid(id)) {
+            return res.status(400).json({
+                message: "معرف الاختبار غير صحيح"
+            });
+        }
+
+        if (
+            !studentId ||
+            !mongoose.Types.ObjectId.isValid(studentId)
+        ) {
+            return res.status(401).json({
+                message: "تعذر تحديد حساب الطالب"
+            });
+        }
+
+        const exam = await Exam.findOne({
+            _id: id,
+            isPublished: true
+        }).populate("questions");
+
+        if (!exam) {
+            return res.status(404).json({
+                message: "الاختبار غير موجود أو غير منشور"
+            });
+        }
+
+        if (!exam.questions || exam.questions.length === 0) {
+            return res.status(400).json({
+                message: "هذا الاختبار لا يحتوي على أسئلة"
+            });
+        }
+
+        // إذا لم تكن إعادة محاولة مقصودة، نبحث عن محاولة جارية
+        if (!restart) {
+            const existingAttempt = await ExamAttempt.findOne({
+                exam: exam._id,
+                student: studentId,
+                status: "in_progress"
+            }).sort({ createdAt: -1 });
+
+            if (existingAttempt) {
+                return res.json({
+                    message: "تم استكمال المحاولة السابقة",
+                    attempt: existingAttempt,
+                    resumed: true
+                });
+            }
+        }
+
+        // حساب الدرجة الكلية
+        const maxScore = exam.questions.reduce(
+            (total, question) => total + Number(question.marks || 0),
+            0
+        );
+
+        // مدة الاختبار بالدقائق
+        const duration = Math.max(
+            1,
+            Number(exam.duration) || 30
+        );
+
+        const startedAt = new Date();
+
+        const expiresAt = new Date(
+            startedAt.getTime() + duration * 60 * 1000
+        );
+
+        // إنشاء محاولة جديدة
+        const attempt = await ExamAttempt.create({
+            exam: exam._id,
+            student: studentId,
+            answers: prepareAttemptAnswers(exam.questions),
+            autoScore: 0,
+            totalScore: 0,
+            maxScore,
+            essayCount: 0,
+            status: "in_progress",
+            startedAt,
+            expiresAt
+        });
+
+        res.status(201).json({
+            message: "تم بدء الاختبار بنجاح",
+            attempt,
+            resumed: false
+        });
+
+    } catch (error) {
+        console.error("Start Exam Error:", error);
+
+        res.status(500).json({
+            message: "حدث خطأ أثناء بدء الاختبار"
+        });
+    }
+});
+
+
+// ==========================================
+// حفظ تقدم الطالب وإجاباته تلقائيًا
+// ==========================================
+
+router.put("/:id/progress", auth, async (req, res) => {
+    try {
+        const { id } = req.params;
+        const { attemptId, answers } = req.body;
+
+        const studentId = getStudentId(req);
+
+        if (
+            !mongoose.Types.ObjectId.isValid(id) ||
+            !mongoose.Types.ObjectId.isValid(attemptId)
+        ) {
+            return res.status(400).json({
+                message: "معرف الاختبار أو المحاولة غير صحيح"
+            });
+        }
+
+        if (!Array.isArray(answers)) {
+            return res.status(400).json({
+                message: "الإجابات غير صحيحة"
+            });
+        }
+
+        const attempt = await ExamAttempt.findOne({
+            _id: attemptId,
+            exam: id,
+            student: studentId,
+            status: "in_progress"
+        });
+
+        if (!attempt) {
+            return res.status(404).json({
+                message: "المحاولة غير موجودة أو تم تسليمها بالفعل"
+            });
+        }
+
+        const exam = await Exam.findOne({
+            _id: id,
+            isPublished: true
+        }).populate("questions");
+
+        if (!exam) {
+            return res.status(404).json({
+                message: "الاختبار غير موجود"
+            });
+        }
+
+        const questionMap = new Map();
+
+        for (const question of exam.questions) {
+            questionMap.set(
+                question._id.toString(),
+                question
+            );
+        }
+
+        const validationError = validateSubmittedAnswers(
+            answers,
+            questionMap
+        );
+
+        if (validationError) {
+            return res.status(400).json({
+                message: validationError
+            });
+        }
+
+        // تجهيز الإجابات مع الاحتفاظ بكل الأسئلة
+        const updatedAnswers = prepareAttemptAnswers(
+            exam.questions,
+            answers
+        );
+
+        attempt.answers = updatedAnswers;
+
+        await attempt.save();
+
+        res.json({
+            message: "تم حفظ إجاباتك بنجاح",
+            saved: true,
+            attemptId: attempt._id
+        });
+
+    } catch (error) {
+        console.error("Save Exam Progress Error:", error);
+
+        res.status(500).json({
+            message: "حدث خطأ أثناء حفظ تقدم الاختبار"
+        });
+    }
+});
+
+
+// ==========================================
 // إضافة سؤال للاختبار
+// ==========================================
+
 router.post("/:id/questions", auth, adminOnly, async (req, res) => {
     try {
         const { id } = req.params;
@@ -306,7 +657,11 @@ router.post("/:id/questions", auth, adminOnly, async (req, res) => {
     }
 });
 
+
+// ==========================================
 // نشر الاختبار
+// ==========================================
+
 router.patch("/:id/publish", auth, adminOnly, async (req, res) => {
     try {
         const { id } = req.params;
@@ -364,13 +719,17 @@ router.patch("/:id/publish", auth, adminOnly, async (req, res) => {
     }
 });
 
-// إرسال إجابات الطالب وحفظ المحاولة وإرجاع المراجعة
+
+// ==========================================
+// إرسال إجابات الطالب وتسليم المحاولة
+// ==========================================
+
 router.post("/:id/submit", auth, async (req, res) => {
     try {
         const { id } = req.params;
-        const { answers } = req.body;
+        const { answers, attemptId } = req.body;
 
-        const studentId = req.user.id || req.user._id;
+        const studentId = getStudentId(req);
 
         if (!mongoose.Types.ObjectId.isValid(id)) {
             return res.status(400).json({
@@ -387,9 +746,28 @@ router.post("/:id/submit", auth, async (req, res) => {
             });
         }
 
+        if (!mongoose.Types.ObjectId.isValid(attemptId)) {
+            return res.status(400).json({
+                message: "معرف المحاولة غير صحيح"
+            });
+        }
+
         if (!Array.isArray(answers)) {
             return res.status(400).json({
                 message: "الإجابات غير صحيحة"
+            });
+        }
+
+        const attempt = await ExamAttempt.findOne({
+            _id: attemptId,
+            exam: id,
+            student: studentId,
+            status: "in_progress"
+        });
+
+        if (!attempt) {
+            return res.status(404).json({
+                message: "المحاولة غير موجودة أو تم تسليمها بالفعل"
             });
         }
 
@@ -404,7 +782,6 @@ router.post("/:id/submit", auth, async (req, res) => {
             });
         }
 
-        // تجهيز الأسئلة للتحقق من الإجابات
         const questionMap = new Map();
 
         for (const question of exam.questions) {
@@ -414,33 +791,17 @@ router.post("/:id/submit", auth, async (req, res) => {
             );
         }
 
-        const submittedIds = new Set();
+        const validationError = validateSubmittedAnswers(
+            answers,
+            questionMap
+        );
 
-        for (const answer of answers) {
-            if (
-                !answer ||
-                !mongoose.Types.ObjectId.isValid(answer.questionId)
-            ) {
-                return res.status(400).json({
-                    message: "يوجد معرف سؤال غير صحيح"
-                });
-            }
-
-            const questionId = answer.questionId.toString();
-
-            if (
-                !questionMap.has(questionId) ||
-                submittedIds.has(questionId)
-            ) {
-                return res.status(400).json({
-                    message: "يوجد سؤال غير تابع للاختبار أو مكرر"
-                });
-            }
-
-            submittedIds.add(questionId);
+        if (validationError) {
+            return res.status(400).json({
+                message: validationError
+            });
         }
 
-        // تجهيز الإجابات والدرجات
         let autoScore = 0;
         let maxScore = 0;
         let essayCount = 0;
@@ -469,38 +830,29 @@ router.post("/:id/submit", auth, async (req, res) => {
                     selectedOption = Number(
                         submittedAnswer.selectedOption
                     );
-
-                    if (
-                        !Number.isInteger(selectedOption) ||
-                        selectedOption < 0 ||
-                        selectedOption >= question.options.length
-                    ) {
-                        return res.status(400).json({
-                            message: "إحدى الإجابات المختارة غير صحيحة"
-                        });
-                    }
                 }
 
                 const isCorrect =
                     selectedOption !== null &&
                     selectedOption === question.correctAnswer;
 
-                const marksAwarded = isCorrect
+                const awardedMarks = isCorrect
                     ? question.marks
                     : 0;
 
-                autoScore += marksAwarded;
+                autoScore += awardedMarks;
 
                 savedAnswers.push({
                     question: question._id,
+                    type: "multiple_choice",
                     selectedOption,
                     textAnswer: "",
                     isCorrect,
-                    marksAwarded,
+                    awardedMarks,
+                    maxMarks: question.marks,
                     isGraded: true
                 });
 
-                // بيانات المراجعة بعد التسليم فقط
                 reviewAnswers.push({
                     questionId: question._id,
                     questionText: question.questionText,
@@ -510,7 +862,7 @@ router.post("/:id/submit", auth, async (req, res) => {
                     correctAnswer: question.correctAnswer,
                     isCorrect,
                     marks: question.marks,
-                    marksAwarded,
+                    marksAwarded: awardedMarks,
                     status: isCorrect ? "correct" : "wrong"
                 });
 
@@ -525,10 +877,12 @@ router.post("/:id/submit", auth, async (req, res) => {
 
                 savedAnswers.push({
                     question: question._id,
+                    type: "essay",
                     selectedOption: null,
                     textAnswer,
                     isCorrect: false,
-                    marksAwarded: 0,
+                    awardedMarks: 0,
+                    maxMarks: question.marks,
                     isGraded: false
                 });
 
@@ -545,23 +899,24 @@ router.post("/:id/submit", auth, async (req, res) => {
             }
         }
 
-        // إنشاء محاولة جديدة دون حذف أو استبدال المحاولات السابقة
-        const attempt = await ExamAttempt.create({
-            exam: exam._id,
-            student: studentId,
-            answers: savedAnswers,
-            autoScore,
-            totalScore: autoScore,
-            maxScore,
-            essayCount,
-            status: essayCount > 0
-                ? "pending_review"
-                : "graded",
-            submittedAt: new Date(),
-            gradedAt: essayCount === 0
-                ? new Date()
-                : null
-        });
+        // تحديث نفس المحاولة بدل إنشاء محاولة جديدة
+        attempt.answers = savedAnswers;
+        attempt.autoScore = autoScore;
+        attempt.totalScore = autoScore;
+        attempt.maxScore = maxScore;
+        attempt.essayCount = essayCount;
+
+        attempt.status = essayCount > 0
+            ? "pending_review"
+            : "graded";
+
+        attempt.submittedAt = new Date();
+
+        attempt.gradedAt = essayCount === 0
+            ? new Date()
+            : null;
+
+        await attempt.save();
 
         // إشعار الطالب إذا لم توجد أسئلة مقالية
         if (essayCount === 0) {
@@ -582,8 +937,7 @@ router.post("/:id/submit", auth, async (req, res) => {
             }
         }
 
-        // إرسال النتيجة والمراجعة للطالب
-        res.status(201).json({
+        res.json({
             message: essayCount > 0
                 ? "تم إرسال الاختبار، وفي انتظار تصحيح الأسئلة المقالية"
                 : "تم إرسال الاختبار وتصحيحه بنجاح",
@@ -617,5 +971,6 @@ router.post("/:id/submit", auth, async (req, res) => {
         });
     }
 });
+
 
 module.exports = router;
