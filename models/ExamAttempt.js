@@ -1,15 +1,16 @@
 const mongoose = require("mongoose");
 
-const answerSchema = new mongoose.Schema({
+const examAttemptAnswerSchema = new mongoose.Schema({
     question: {
         type: mongoose.Schema.Types.ObjectId,
         ref: "Question",
         required: true
     },
 
-    selectedOption: {
-        type: Number,
-        default: null
+    type: {
+        type: String,
+        enum: ["multiple_choice", "essay"],
+        required: true
     },
 
     textAnswer: {
@@ -17,87 +18,108 @@ const answerSchema = new mongoose.Schema({
         default: ""
     },
 
-    isCorrect: {
-        type: Boolean,
-        default: false
+    selectedOption: {
+        type: Number,
+        default: null
     },
 
-    marksAwarded: {
+    isCorrect: {
+        type: Boolean,
+        default: null
+    },
+
+    awardedMarks: {
         type: Number,
-        default: 0
+        default: 0,
+        min: 0
+    },
+
+    maxMarks: {
+        type: Number,
+        required: true,
+        min: 0
     },
 
     isGraded: {
         type: Boolean,
-        default: true
+        default: false
     }
-});
+}, { _id: false });
 
 const examAttemptSchema = new mongoose.Schema({
     exam: {
         type: mongoose.Schema.Types.ObjectId,
         ref: "Exam",
-        required: true
+        required: true,
+        index: true
     },
 
     student: {
         type: mongoose.Schema.Types.ObjectId,
         ref: "User",
-        required: true
+        required: true,
+        index: true
     },
 
     answers: {
-        type: [answerSchema],
+        type: [examAttemptAnswerSchema],
         default: []
     },
 
     autoScore: {
         type: Number,
-        default: 0
+        default: 0,
+        min: 0
     },
 
     totalScore: {
         type: Number,
-        default: 0
+        default: 0,
+        min: 0
     },
 
     maxScore: {
         type: Number,
-        default: 0
+        required: true,
+        min: 0
     },
 
     essayCount: {
         type: Number,
-        default: 0
+        default: 0,
+        min: 0
     },
 
     status: {
         type: String,
-        enum: ["pending_review", "graded"],
-        default: "pending_review"
+        enum: ["in_progress", "pending_review", "graded"],
+        default: "in_progress"
+    },
+
+    startedAt: {
+        type: Date,
+        default: Date.now
+    },
+
+    expiresAt: {
+        type: Date,
+        default: null
     },
 
     submittedAt: {
         type: Date,
-        default: Date.now
+        default: null
     },
 
     gradedAt: {
         type: Date,
         default: null
     }
-
 }, {
     timestamps: true
 });
 
-examAttemptSchema.index({
-    exam: 1,
-    student: 1,
-    submittedAt: -1
-});
+examAttemptSchema.index({ exam: 1, student: 1, submittedAt: -1 });
+examAttemptSchema.index({ exam: 1, student: 1, status: 1 });
 
-module.exports = mongoose.model(
-    "ExamAttempt",
-    examAttemptSchema
-);
+module.exports = mongoose.model("ExamAttempt", examAttemptSchema);
