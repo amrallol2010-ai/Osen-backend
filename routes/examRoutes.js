@@ -390,7 +390,7 @@ router.post("/:id/start", auth, async (req, res) => {
             startedAt.getTime() + duration * 60 * 1000
         );
 
-        // إنشاء محاولة جديدة
+        // إنشاء محاولة جديدة مع حفظ مدتها وقت البدء
         const attempt = await ExamAttempt.create({
             exam: exam._id,
             student: studentId,
@@ -400,6 +400,7 @@ router.post("/:id/start", auth, async (req, res) => {
             maxScore,
             essayCount: 0,
             status: "in_progress",
+            duration,
             startedAt,
             expiresAt
         });
