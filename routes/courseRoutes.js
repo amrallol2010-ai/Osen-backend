@@ -4,6 +4,7 @@ const mongoose = require("mongoose");
 const Course = require("../models/Course");
 const User = require("../models/User");
 const Notification = require("../models/Notification");
+const cloudinary = require("../config/cloudinary");
 
 const auth = require("../middleware/auth");
 
@@ -18,6 +19,37 @@ const adminOnly = (req, res, next) => {
     }
 
     next();
+};
+
+// التحقق من ملفات PDF
+const validatePdfFiles = (files) => {
+    if (!Array.isArray(files)) {
+        return false;
+    }
+
+    return files.every(file => {
+        if (
+            !file ||
+            typeof file.title !== "string" ||
+            !file.title.trim() ||
+            typeof file.url !== "string" ||
+            typeof file.publicId !== "string"
+        ) {
+            return false;
+        }
+
+        try {
+            const parsedUrl = new URL(file.url);
+
+            return (
+                parsedUrl.protocol === "https:" &&
+                parsedUrl.hostname === "res.cloudinary.com" &&
+                file.publicId.startsWith("osen-academy/pdfs/")
+            );
+        } catch (error) {
+            return false;
+        }
+    });
 };
 
 // إنشاء إشعار لجميع الطلاب
@@ -122,7 +154,6 @@ router.post("/", auth, adminOnly, async (req, res) => {
             isPublished: Boolean(isPublished)
         });
 
-        // إرسال إشعارات إذا تم نشر الكورس مباشرة
         if (course.isPublished) {
             try {
                 await notifyAllStudents(course);
@@ -176,11 +207,26 @@ router.put("/:id", auth, adminOnly, async (req, res) => {
             }
         });
 
+        // تحديث ملفات PDF
+        if (req.body.pdfFiles !== undefined) {
+            if (!validatePdfFiles(req.body.pdfFiles)) {
+                return res.status(400).json({
+                    message: "بيانات ملفات PDF غير صحيحة"
+                });
+            }
+
+            updates.pdfFiles = req.body.pdfFiles.map(file => ({
+                title: file.title.trim(),
+                url: file.url,
+                publicId: file.publicId,
+                uploadedAt: file.uploadedAt || new Date()
+            }));
+        }
+
         if (updates.isFree === true) {
             updates.price = 0;
         }
 
-        // معرفة حالة النشر قبل التعديل
         const oldCourse = await Course.findById(
             req.params.id
         );
@@ -202,7 +248,6 @@ router.put("/:id", auth, adminOnly, async (req, res) => {
             }
         );
 
-        // إرسال إشعار عند نشر الكورس لأول مرة
         if (!wasPublished && course.isPublished) {
             try {
                 await notifyAllStudents(course);
@@ -227,6 +272,85 @@ router.put("/:id", auth, adminOnly, async (req, res) => {
         });
     }
 });
+
+// حذف ملف PDF من الكورس وCloudinary - للمدير فقط
+router.delete(
+    "/:id/pdf-files/remove",
+    auth,
+    adminOnly,
+    async (req, res) => {
+        try {
+            const { publicId } = req.body;
+
+            if (!mongoose.isValidObjectId(req.params.id)) {
+                return res.status(400).json({
+                    message: "رقم الكورس غير صحيح"
+                });
+            }
+
+            if (
+                typeof publicId !== "string" ||
+                !publicId.startsWith("osen-academy/pdfs/")
+            ) {
+                return res.status(400).json({
+                    message: "معرّف ملف PDF غير صحيح"
+                });
+            }
+
+            const course = await Course.findById(req.params.id);
+
+            if (!course) {
+                return res.status(404).json({
+                    message: "الكورس غير موجود"
+                });
+            }
+
+            const pdfFile = course.pdfFiles.find(
+                file => file.publicId === publicId
+            );
+
+            if (!pdfFile) {
+                return res.status(404).json({
+                    message: "الملف غير موجود داخل هذا الكورس"
+                });
+            }
+
+            // حذف الملف من Cloudinary
+            const result = await cloudinary.uploader.destroy(
+                publicId,
+                {
+                    resource_type: "raw"
+                }
+            );
+
+            if (
+                result.result !== "ok" &&
+                result.result !== "not found"
+            ) {
+                throw new Error("تعذر حذف الملف من Cloudinary");
+            }
+
+            // حذف بيانات الملف من الكورس
+            course.pdfFiles = course.pdfFiles.filter(
+                file => file.publicId !== publicId
+            );
+
+            await course.save();
+
+            res.json({
+                message: "تم حذف ملف PDF بنجاح",
+                course
+            });
+
+        } catch (error) {
+            console.error("Delete PDF Error:", error);
+
+            res.status(500).json({
+                message: "حدث خطأ أثناء حذف ملف PDF"
+            });
+        }
+    }
+);
 
 // حذف كورس - للمدير فقط
 router.delete("/:id", auth, adminOnly, async (req, res) => {
