@@ -19,17 +19,33 @@ router.post("/signature", auth, adminOnly, async (req, res) => {
     try {
         const { resourceType } = req.body;
 
-        if (!["image", "video"].includes(resourceType)) {
+        if (!["image", "video", "raw"].includes(resourceType)) {
             return res.status(400).json({
                 message: "نوع الملف غير صحيح"
             });
         }
 
         const timestamp = Math.floor(Date.now() / 1000);
-        const folder = "osen-academy";
+
+        let folder = "osen-academy";
+        let params = {
+            timestamp,
+            folder
+        };
+
+        // إعداد رفع ملفات PDF
+        if (resourceType === "raw") {
+            folder = "osen-academy/pdfs";
+
+            params = {
+                timestamp,
+                folder,
+                allowed_formats: "pdf"
+            };
+        }
 
         const signature = cloudinary.utils.api_sign_request(
-            { timestamp, folder },
+            params,
             process.env.CLOUDINARY_API_SECRET
         );
 
@@ -37,6 +53,7 @@ router.post("/signature", auth, adminOnly, async (req, res) => {
             signature,
             timestamp,
             folder,
+            allowedFormats: resourceType === "raw" ? "pdf" : undefined,
             cloudName: process.env.CLOUDINARY_CLOUD_NAME,
             apiKey: process.env.CLOUDINARY_API_KEY
         });
