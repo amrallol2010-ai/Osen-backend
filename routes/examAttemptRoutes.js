@@ -137,8 +137,9 @@ router.patch("/:id/grade", auth, adminOnly, async (req, res) => {
             });
         }
 
+        // جلب إجابات الأسئلة المقالية فقط
         const essayAnswers = attempt.answers.filter(
-            answer => !answer.isGraded
+            answer => answer.type === "essay"
         );
 
         if (answers.length !== essayAnswers.length) {
@@ -147,13 +148,14 @@ router.patch("/:id/grade", auth, adminOnly, async (req, res) => {
             });
         }
 
+        // تجميع الدرجات باستخدام معرف السؤال بدل معرف الإجابة
         const submittedGrades = new Map();
 
         for (const item of answers) {
             if (
                 !item ||
-                !mongoose.Types.ObjectId.isValid(item.answerId) ||
-                submittedGrades.has(item.answerId.toString())
+                !mongoose.Types.ObjectId.isValid(item.questionId) ||
+                submittedGrades.has(item.questionId.toString())
             ) {
                 return res.status(400).json({
                     message: "بيانات إجابات التصحيح غير صحيحة أو مكررة"
@@ -169,25 +171,24 @@ router.patch("/:id/grade", auth, adminOnly, async (req, res) => {
             }
 
             submittedGrades.set(
-                item.answerId.toString(),
+                item.questionId.toString(),
                 grade
             );
         }
 
         let essayScore = 0;
 
+        // التأكد من وجود درجة لكل سؤال مقالي وحفظها
         for (const answer of essayAnswers) {
-            const answerId = answer._id.toString();
+            const questionId = answer.question.toString();
 
-            if (!submittedGrades.has(answerId)) {
+            if (!submittedGrades.has(questionId)) {
                 return res.status(400).json({
                     message: "لم يتم إرسال درجة أحد الأسئلة المقالية"
                 });
             }
 
-            const question = await Question.findById(
-                answer.question
-            );
+            const question = await Question.findById(questionId);
 
             if (!question) {
                 return res.status(404).json({
@@ -195,21 +196,30 @@ router.patch("/:id/grade", auth, adminOnly, async (req, res) => {
                 });
             }
 
-            const grade = submittedGrades.get(answerId);
+            const grade = submittedGrades.get(questionId);
+            const maxMarks = Number(question.marks);
 
-            if (grade > question.marks) {
+            if (!Number.isFinite(maxMarks) || maxMarks < 0) {
                 return res.status(400).json({
-                    message: `درجة السؤال لا يمكن أن تتجاوز ${question.marks}`
+                    message: "الدرجة القصوى لأحد الأسئلة غير صحيحة"
                 });
             }
 
-            answer.marksAwarded = grade;
-            answer.isCorrect = grade === question.marks;
+            if (grade > maxMarks) {
+                return res.status(400).json({
+                    message: `درجة السؤال لا يمكن أن تتجاوز ${maxMarks}`
+                });
+            }
+
+            // اسم الحقل الصحيح في ExamAttempt Schema هو awardedMarks
+            answer.awardedMarks = grade;
+            answer.isCorrect = grade === maxMarks;
             answer.isGraded = true;
 
             essayScore += grade;
         }
 
+        // اعتماد النتيجة النهائية
         attempt.totalScore = attempt.autoScore + essayScore;
         attempt.status = "graded";
         attempt.gradedAt = new Date();
