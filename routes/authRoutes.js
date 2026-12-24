@@ -2,6 +2,7 @@ const express = require("express");
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
 const User = require("../models/User");
+const auth = require("../middleware/auth");
 
 const router = express.Router();
 
@@ -145,6 +146,82 @@ router.post("/login", async (req, res) => {
 
         res.status(500).json({
             message: "حدث خطأ أثناء تسجيل الدخول"
+        });
+    }
+});
+
+// تعديل بيانات الطالب
+router.patch("/profile", auth, async (req, res) => {
+    try {
+        const {
+            name,
+            phone,
+            grade
+        } = req.body;
+
+        if (!name || !phone || !grade) {
+            return res.status(400).json({
+                message: "يرجى إدخال الاسم ورقم الهاتف والصف الدراسي"
+            });
+        }
+
+        const cleanName = name.trim();
+        const cleanPhone = phone.trim();
+        const cleanGrade = grade.trim();
+
+        if (!cleanName || !cleanPhone || !cleanGrade) {
+            return res.status(400).json({
+                message: "جميع البيانات مطلوبة"
+            });
+        }
+
+        const existingPhone = await User.findOne({
+            phone: cleanPhone,
+            _id: { $ne: req.user.id }
+        });
+
+        if (existingPhone) {
+            return res.status(409).json({
+                message: "رقم الهاتف مستخدم بالفعل في حساب آخر"
+            });
+        }
+
+        const user = await User.findByIdAndUpdate(
+            req.user.id,
+            {
+                name: cleanName,
+                phone: cleanPhone,
+                grade: cleanGrade
+            },
+            {
+                new: true,
+                runValidators: true
+            }
+        ).select("-password");
+
+        if (!user) {
+            return res.status(404).json({
+                message: "الحساب غير موجود"
+            });
+        }
+
+        res.json({
+            message: "تم تحديث بياناتك بنجاح",
+            user: {
+                id: user._id,
+                name: user.name,
+                email: user.email,
+                phone: user.phone,
+                role: user.role,
+                grade: user.grade
+            }
+        });
+
+    } catch (error) {
+        console.error("Update Profile Error:", error);
+
+        res.status(500).json({
+            message: "حدث خطأ أثناء تحديث البيانات"
         });
     }
 });
