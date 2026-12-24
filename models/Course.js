@@ -37,6 +37,33 @@ const courseSchema = new mongoose.Schema({
         default: ""
     },
 
+    // ملفات PDF الخاصة بالكورس
+    pdfFiles: {
+        type: [{
+            title: {
+                type: String,
+                required: true,
+                trim: true
+            },
+
+            url: {
+                type: String,
+                required: true
+            },
+
+            publicId: {
+                type: String,
+                default: ""
+            },
+
+            uploadedAt: {
+                type: Date,
+                default: Date.now
+            }
+        }],
+        default: []
+    },
+
     isFree: {
         type: Boolean,
         default: false
