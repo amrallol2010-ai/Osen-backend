@@ -1,10 +1,54 @@
 const express = require("express");
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
+const nodemailer = require("nodemailer");
+const crypto = require("crypto");
+
 const User = require("../models/User");
+const LoginOTP = require("../models/LoginOTP");
 const auth = require("../middleware/auth");
 
 const router = express.Router();
+
+// إعداد البريد الإلكتروني
+const transporter = nodemailer.createTransport({
+    service: "gmail",
+    auth: {
+        user: process.env.EMAIL_USER,
+        pass: process.env.EMAIL_APP_PASSWORD
+    }
+});
+
+// إنشاء كود تحقق
+function generateOTP() {
+    return crypto.randomInt(100000, 1000000).toString();
+}
+
+// تشفير الكود
+function hashOTP(code) {
+    return crypto
+        .createHash("sha256")
+        .update(code)
+        .digest("hex");
+}
+
+// إرسال كود التحقق
+async function sendOTPEmail(email, code) {
+    await transporter.sendMail({
+        from: `"OSEN English Academy" <${process.env.EMAIL_USER}>`,
+        to: email,
+        subject: "كود تأكيد تسجيل الدخول",
+        html: `
+            <div style="font-family:Arial;text-align:center;direction:rtl;padding:25px">
+                <h2>OSEN English Academy</h2>
+                <p>كود تأكيد تسجيل الدخول الخاص بك:</p>
+                <h1 style="letter-spacing:8px;color:#c9a64d">${code}</h1>
+                <p>الكود صالح لمدة 5 دقائق فقط.</p>
+                <p>إذا لم تطلب تسجيل الدخول، يمكنك تجاهل الرسالة.</p>
+            </div>
+        `
+    });
+}
 
 // إنشاء حساب جديد
 router.post("/register", async (req, res) => {
@@ -29,9 +73,11 @@ router.post("/register", async (req, res) => {
             });
         }
 
+        const cleanEmail = email.toLowerCase().trim();
+
         const existingUser = await User.findOne({
             $or: [
-                { email: email.toLowerCase().trim() },
+                { email: cleanEmail },
                 { phone: phone.trim() }
             ]
         });
@@ -46,8 +92,8 @@ router.post("/register", async (req, res) => {
 
         const user = await User.create({
             name,
-            email,
-            phone,
+            email: cleanEmail,
+            phone: phone.trim(),
             password: hashedPassword,
             grade
         });
@@ -85,7 +131,7 @@ router.post("/register", async (req, res) => {
     }
 });
 
-// تسجيل الدخول
+// تسجيل الدخول وإرسال كود التحقق
 router.post("/login", async (req, res) => {
     try {
         const { email, password } = req.body;
@@ -96,8 +142,10 @@ router.post("/login", async (req, res) => {
             });
         }
 
+        const cleanEmail = email.toLowerCase().trim();
+
         const user = await User.findOne({
-            email: email.toLowerCase().trim()
+            email: cleanEmail
         });
 
         if (!user) {
@@ -117,6 +165,118 @@ router.post("/login", async (req, res) => {
             });
         }
 
+        // حذف أي كود سابق للمستخدم
+        await LoginOTP.deleteMany({
+            userId: user._id
+        });
+
+        // إنشاء كود جديد
+        const code = generateOTP();
+
+        await LoginOTP.create({
+            userId: user._id,
+            codeHash: hashOTP(code),
+            expiresAt: new Date(Date.now() + 5 * 60 * 1000)
+        });
+
+        // إرسال الكود
+        try {
+            await sendOTPEmail(user.email, code);
+        } catch (emailError) {
+            console.error("Email Error:", emailError);
+
+            await LoginOTP.deleteMany({
+                userId: user._id
+            });
+
+            return res.status(500).json({
+                message: "تعذر إرسال كود التحقق، حاول مرة أخرى"
+            });
+        }
+
+        res.json({
+            message: "تم إرسال كود التحقق إلى بريدك الإلكتروني",
+            requiresVerification: true,
+            email: user.email
+        });
+
+    } catch (error) {
+        console.error("Login Error:", error);
+
+        res.status(500).json({
+            message: "حدث خطأ أثناء تسجيل الدخول"
+        });
+    }
+});
+
+// تأكيد كود تسجيل الدخول
+router.post("/verify-login", async (req, res) => {
+    try {
+        const { email, code } = req.body;
+
+        if (!email || !code) {
+            return res.status(400).json({
+                message: "يرجى إدخال البريد الإلكتروني وكود التحقق"
+            });
+        }
+
+        const cleanEmail = email.toLowerCase().trim();
+
+        const user = await User.findOne({
+            email: cleanEmail
+        });
+
+        if (!user) {
+            return res.status(401).json({
+                message: "بيانات التحقق غير صحيحة"
+            });
+        }
+
+        const otp = await LoginOTP.findOne({
+            userId: user._id
+        });
+
+        if (!otp) {
+            return res.status(400).json({
+                message: "لا يوجد كود تحقق صالح، يرجى تسجيل الدخول مرة أخرى"
+            });
+        }
+
+        if (otp.expiresAt.getTime() < Date.now()) {
+            await LoginOTP.deleteMany({
+                userId: user._id
+            });
+
+            return res.status(400).json({
+                message: "انتهت صلاحية الكود، يرجى تسجيل الدخول مرة أخرى"
+            });
+        }
+
+        if (otp.attempts >= 5) {
+            await LoginOTP.deleteMany({
+                userId: user._id
+            });
+
+            return res.status(429).json({
+                message: "تم تجاوز عدد المحاولات المسموح، سجل الدخول مرة أخرى"
+            });
+        }
+
+        if (hashOTP(String(code).trim()) !== otp.codeHash) {
+            otp.attempts += 1;
+            await otp.save();
+
+            return res.status(400).json({
+                message: "كود التحقق غير صحيح"
+            });
+        }
+
+        // حذف الكود بعد استخدامه
+        await LoginOTP.deleteMany({
+            userId: user._id
+        });
+
+        // إصدار التوكن بعد نجاح التحقق فقط
         const token = jwt.sign(
             {
                 id: user._id,
@@ -129,7 +289,7 @@ router.post("/login", async (req, res) => {
         );
 
         res.json({
-            message: "تم تسجيل الدخول بنجاح",
+            message: "تم تأكيد تسجيل الدخول بنجاح",
             token,
             user: {
                 id: user._id,
@@ -142,10 +302,10 @@ router.post("/login", async (req, res) => {
         });
 
     } catch (error) {
-        console.error("Login Error:", error);
+        console.error("Verify Login Error:", error);
 
         res.status(500).json({
-            message: "حدث خطأ أثناء تسجيل الدخول"
+            message: "حدث خطأ أثناء التحقق من الكود"
         });
     }
 });
