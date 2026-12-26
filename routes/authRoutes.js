@@ -5,6 +5,7 @@ const crypto = require("crypto");
 
 const User = require("../models/User");
 const LoginOTP = require("../models/LoginOTP");
+const PasswordResetOTP = require("../models/PasswordResetOTP");
 const auth = require("../middleware/auth");
 
 const router = express.Router();
@@ -13,7 +14,7 @@ const router = express.Router();
 const RESEND_API_KEY = process.env.RESEND_API_KEY;
 const SENDER_EMAIL = "onboarding@resend.dev";
 
-// إنشاء كود تحقق
+// إنشاء كود تحقق من 6 أرقام
 function generateOTP() {
     return crypto.randomInt(100000, 1000000).toString();
 }
@@ -27,21 +28,39 @@ function hashOTP(code) {
 }
 
 // إرسال كود التحقق باستخدام Resend
-async function sendOTPEmail(email, code) {
+async function sendOTPEmail(email, code, purpose = "login") {
     if (!RESEND_API_KEY) {
         throw new Error("RESEND_API_KEY is missing");
     }
 
+    const isPasswordReset = purpose === "password_reset";
+
+    const subject = isPasswordReset
+        ? "كود استعادة كلمة المرور - OSEN"
+        : "كود تأكيد تسجيل الدخول - OSEN";
+
+    const title = isPasswordReset
+        ? "استعادة كلمة المرور"
+        : "تأكيد تسجيل الدخول";
+
+    const description = isPasswordReset
+        ? "كود استعادة كلمة المرور الخاص بك:"
+        : "كود تأكيد تسجيل الدخول الخاص بك:";
+
+    const warning = isPasswordReset
+        ? "إذا لم تطلب استعادة كلمة المرور، يمكنك تجاهل هذه الرسالة."
+        : "إذا لم تطلب تسجيل الدخول، يمكنك تجاهل هذه الرسالة.";
+
     const response = await fetch("https://api.resend.com/emails", {
         method: "POST",
         headers: {
-            "Authorization": `Bearer ${RESEND_API_KEY}`,
+            Authorization: `Bearer ${RESEND_API_KEY}`,
             "Content-Type": "application/json"
         },
         body: JSON.stringify({
             from: `OSEN English Academy <${SENDER_EMAIL}>`,
             to: [email],
-            subject: "كود تأكيد تسجيل الدخول - OSEN",
+            subject,
             html: `
                 <div style="
                     font-family:Arial;
@@ -56,7 +75,9 @@ async function sendOTPEmail(email, code) {
                         OSEN English Academy
                     </h2>
 
-                    <p>كود تأكيد تسجيل الدخول الخاص بك:</p>
+                    <h3>${title}</h3>
+
+                    <p>${description}</p>
 
                     <h1 style="
                         letter-spacing:8px;
@@ -69,7 +90,7 @@ async function sendOTPEmail(email, code) {
                     <p>الكود صالح لمدة 5 دقائق فقط.</p>
 
                     <p style="color:#999">
-                        إذا لم تطلب تسجيل الدخول، يمكنك تجاهل هذه الرسالة.
+                        ${warning}
                     </p>
                 </div>
             `
@@ -80,6 +101,7 @@ async function sendOTPEmail(email, code) {
 
     if (!response.ok) {
         console.error("Resend Error:", result);
+
         throw new Error(
             result.message || "Failed to send verification email"
         );
@@ -203,7 +225,7 @@ router.post("/login", async (req, res) => {
             });
         }
 
-        // حذف الأكواد السابقة
+        // حذف أكواد تسجيل الدخول السابقة
         await LoginOTP.deleteMany({
             userId: user._id
         });
@@ -219,7 +241,7 @@ router.post("/login", async (req, res) => {
 
         // إرسال الكود
         try {
-            await sendOTPEmail(user.email, code);
+            await sendOTPEmail(user.email, code, "login");
 
         } catch (emailError) {
             console.error("Email Error:", emailError);
@@ -349,7 +371,254 @@ router.post("/verify-login", async (req, res) => {
     }
 });
 
+// ==========================================
+// استعادة كلمة المرور
+// ==========================================
+
+// الخطوة الأولى: طلب كود استعادة كلمة المرور
+router.post("/forgot-password", async (req, res) => {
+    try {
+        const { email } = req.body;
+
+        if (!email) {
+            return res.status(400).json({
+                message: "يرجى إدخال البريد الإلكتروني"
+            });
+        }
+
+        const cleanEmail = email.toLowerCase().trim();
+
+        const user = await User.findOne({
+            email: cleanEmail
+        });
+
+        // نفس الرد سواء كان البريد مسجلًا أم لا
+        const generalMessage =
+            "إذا كان البريد الإلكتروني مسجلًا، فسيتم إرسال كود الاستعادة إليه.";
+
+        if (!user) {
+            return res.json({
+                message: generalMessage
+            });
+        }
+
+        // حذف أكواد الاستعادة السابقة
+        await PasswordResetOTP.deleteMany({
+            userId: user._id
+        });
+
+        // إنشاء كود جديد
+        const code = generateOTP();
+
+        await PasswordResetOTP.create({
+            userId: user._id,
+            codeHash: hashOTP(code),
+            expiresAt: new Date(Date.now() + 5 * 60 * 1000)
+        });
+
+        // إرسال الكود
+        try {
+            await sendOTPEmail(
+                user.email,
+                code,
+                "password_reset"
+            );
+
+        } catch (emailError) {
+            console.error("Password Reset Email Error:", emailError);
+
+            await PasswordResetOTP.deleteMany({
+                userId: user._id
+            });
+        }
+
+        res.json({
+            message: generalMessage
+        });
+
+    } catch (error) {
+        console.error("Forgot Password Error:", error);
+
+        res.status(500).json({
+            message: "حدث خطأ، حاول مرة أخرى"
+        });
+    }
+});
+
+// الخطوة الثانية: التحقق من كود استعادة كلمة المرور
+router.post("/verify-reset-code", async (req, res) => {
+    try {
+        const { email, code } = req.body;
+
+        if (!email || !code) {
+            return res.status(400).json({
+                message: "يرجى إدخال البريد الإلكتروني وكود الاستعادة"
+            });
+        }
+
+        const cleanEmail = email.toLowerCase().trim();
+
+        const user = await User.findOne({
+            email: cleanEmail
+        });
+
+        if (!user) {
+            return res.status(400).json({
+                message: "كود الاستعادة غير صحيح أو انتهت صلاحيته"
+            });
+        }
+
+        const otp = await PasswordResetOTP.findOne({
+            userId: user._id
+        });
+
+        if (!otp) {
+            return res.status(400).json({
+                message: "لا يوجد كود استعادة صالح، اطلب كودًا جديدًا"
+            });
+        }
+
+        if (otp.expiresAt.getTime() < Date.now()) {
+            await PasswordResetOTP.deleteMany({
+                userId: user._id
+            });
+
+            return res.status(400).json({
+                message: "انتهت صلاحية الكود، اطلب كودًا جديدًا"
+            });
+        }
+
+        if (otp.attempts >= 5) {
+            await PasswordResetOTP.deleteMany({
+                userId: user._id
+            });
+
+            return res.status(429).json({
+                message: "تم تجاوز عدد المحاولات، اطلب كودًا جديدًا"
+            });
+        }
+
+        if (hashOTP(String(code).trim()) !== otp.codeHash) {
+            otp.attempts += 1;
+            await otp.save();
+
+            return res.status(400).json({
+                message: "كود الاستعادة غير صحيح"
+            });
+        }
+
+        // حذف كود الاستعادة بعد نجاح التحقق
+        await PasswordResetOTP.deleteMany({
+            userId: user._id
+        });
+
+        // إنشاء رمز مؤقت لتغيير كلمة المرور
+        const resetToken = jwt.sign(
+            {
+                id: user._id,
+                purpose: "password_reset"
+            },
+            process.env.JWT_SECRET,
+            {
+                expiresIn: "10m"
+            }
+        );
+
+        res.json({
+            message: "تم التحقق من الكود بنجاح",
+            resetToken
+        });
+
+    } catch (error) {
+        console.error("Verify Reset Code Error:", error);
+
+        res.status(500).json({
+            message: "حدث خطأ أثناء التحقق من الكود"
+        });
+    }
+});
+
+// الخطوة الثالثة: حفظ كلمة المرور الجديدة
+router.post("/reset-password", async (req, res) => {
+    try {
+        const {
+            resetToken,
+            newPassword
+        } = req.body;
+
+        if (!resetToken || !newPassword) {
+            return res.status(400).json({
+                message: "يرجى إدخال رمز التحقق وكلمة المرور الجديدة"
+            });
+        }
+
+        if (newPassword.length < 8) {
+            return res.status(400).json({
+                message: "كلمة المرور يجب أن تكون 8 أحرف على الأقل"
+            });
+        }
+
+        let decoded;
+
+        try {
+            decoded = jwt.verify(
+                resetToken,
+                process.env.JWT_SECRET
+            );
+
+        } catch (tokenError) {
+            return res.status(401).json({
+                message: "انتهت صلاحية جلسة الاستعادة، ابدأ من جديد"
+            });
+        }
+
+        // التأكد أن الرمز مخصص لاستعادة كلمة المرور
+        if (decoded.purpose !== "password_reset") {
+            return res.status(401).json({
+                message: "رمز الاستعادة غير صالح"
+            });
+        }
+
+        const user = await User.findById(decoded.id);
+
+        if (!user) {
+            return res.status(404).json({
+                message: "الحساب غير موجود"
+            });
+        }
+
+        // تشفير كلمة المرور الجديدة
+        const hashedPassword = await bcrypt.hash(
+            newPassword,
+            12
+        );
+
+        user.password = hashedPassword;
+
+        await user.save();
+
+        // حذف أي أكواد استعادة متبقية
+        await PasswordResetOTP.deleteMany({
+            userId: user._id
+        });
+
+        res.json({
+            message: "تم تغيير كلمة المرور بنجاح، يمكنك تسجيل الدخول الآن"
+        });
+
+    } catch (error) {
+        console.error("Reset Password Error:", error);
+
+        res.status(500).json({
+            message: "حدث خطأ أثناء تغيير كلمة المرور"
+        });
+    }
+});
+
+// ==========================================
 // تعديل بيانات الطالب
+// ==========================================
+
 router.patch("/profile", auth, async (req, res) => {
     try {
         const {
