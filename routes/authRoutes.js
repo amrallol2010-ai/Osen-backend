@@ -1,7 +1,6 @@
 const express = require("express");
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
-const nodemailer = require("nodemailer");
 const crypto = require("crypto");
 
 const User = require("../models/User");
@@ -10,14 +9,9 @@ const auth = require("../middleware/auth");
 
 const router = express.Router();
 
-// إعداد البريد الإلكتروني
-const transporter = nodemailer.createTransport({
-    service: "gmail",
-    auth: {
-        user: process.env.EMAIL_USER,
-        pass: process.env.EMAIL_APP_PASSWORD
-    }
-});
+// إعدادات Resend
+const RESEND_API_KEY = process.env.RESEND_API_KEY;
+const SENDER_EMAIL = "onboarding@resend.dev";
 
 // إنشاء كود تحقق
 function generateOTP() {
@@ -32,22 +26,66 @@ function hashOTP(code) {
         .digest("hex");
 }
 
-// إرسال كود التحقق
+// إرسال كود التحقق باستخدام Resend
 async function sendOTPEmail(email, code) {
-    await transporter.sendMail({
-        from: `"OSEN English Academy" <${process.env.EMAIL_USER}>`,
-        to: email,
-        subject: "كود تأكيد تسجيل الدخول",
-        html: `
-            <div style="font-family:Arial;text-align:center;direction:rtl;padding:25px">
-                <h2>OSEN English Academy</h2>
-                <p>كود تأكيد تسجيل الدخول الخاص بك:</p>
-                <h1 style="letter-spacing:8px;color:#c9a64d">${code}</h1>
-                <p>الكود صالح لمدة 5 دقائق فقط.</p>
-                <p>إذا لم تطلب تسجيل الدخول، يمكنك تجاهل الرسالة.</p>
-            </div>
-        `
+    if (!RESEND_API_KEY) {
+        throw new Error("RESEND_API_KEY is missing");
+    }
+
+    const response = await fetch("https://api.resend.com/emails", {
+        method: "POST",
+        headers: {
+            "Authorization": `Bearer ${RESEND_API_KEY}`,
+            "Content-Type": "application/json"
+        },
+        body: JSON.stringify({
+            from: `OSEN English Academy <${SENDER_EMAIL}>`,
+            to: [email],
+            subject: "كود تأكيد تسجيل الدخول - OSEN",
+            html: `
+                <div style="
+                    font-family:Arial;
+                    text-align:center;
+                    direction:rtl;
+                    padding:30px;
+                    background:#111;
+                    color:white;
+                    border-radius:12px;
+                ">
+                    <h2 style="color:#d6b45b">
+                        OSEN English Academy
+                    </h2>
+
+                    <p>كود تأكيد تسجيل الدخول الخاص بك:</p>
+
+                    <h1 style="
+                        letter-spacing:8px;
+                        color:#d6b45b;
+                        font-size:36px;
+                    ">
+                        ${code}
+                    </h1>
+
+                    <p>الكود صالح لمدة 5 دقائق فقط.</p>
+
+                    <p style="color:#999">
+                        إذا لم تطلب تسجيل الدخول، يمكنك تجاهل هذه الرسالة.
+                    </p>
+                </div>
+            `
+        })
     });
+
+    const result = await response.json();
+
+    if (!response.ok) {
+        console.error("Resend Error:", result);
+        throw new Error(
+            result.message || "Failed to send verification email"
+        );
+    }
+
+    return result;
 }
 
 // إنشاء حساب جديد
@@ -165,7 +203,7 @@ router.post("/login", async (req, res) => {
             });
         }
 
-        // حذف أي كود سابق للمستخدم
+        // حذف الأكواد السابقة
         await LoginOTP.deleteMany({
             userId: user._id
         });
@@ -182,6 +220,7 @@ router.post("/login", async (req, res) => {
         // إرسال الكود
         try {
             await sendOTPEmail(user.email, code);
+
         } catch (emailError) {
             console.error("Email Error:", emailError);
 
@@ -276,7 +315,7 @@ router.post("/verify-login", async (req, res) => {
             userId: user._id
         });
 
-        // إصدار التوكن بعد نجاح التحقق فقط
+        // إنشاء Token بعد نجاح التحقق
         const token = jwt.sign(
             {
                 id: user._id,
