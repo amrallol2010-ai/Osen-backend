@@ -7,7 +7,7 @@ const SupportMessage = require("../models/SupportMessage");
 
 const router = express.Router();
 
-// التحقق من أن المستخدم أدمن
+// التحقق من صلاحيات الأدمن
 const adminOnly = async (req, res, next) => {
     try {
         const user = await User.findById(req.user.id);
@@ -21,6 +21,8 @@ const adminOnly = async (req, res, next) => {
         next();
 
     } catch (error) {
+        console.error(error);
+
         res.status(500).json({
             message: "حدث خطأ أثناء التحقق من الصلاحيات"
         });
@@ -68,11 +70,11 @@ router.post("/", auth, async (req, res) => {
     }
 });
 
-// جميع رسائل الدعم للأدمن فقط
+// عرض جميع رسائل الدعم للأدمن
 router.get("/", auth, adminOnly, async (req, res) => {
     try {
         const messages = await SupportMessage.find()
-            .populate("user", "name email")
+            .populate("user", "name email phone grade role createdAt")
             .sort({ createdAt: -1 });
 
         res.json({
@@ -88,7 +90,7 @@ router.get("/", auth, adminOnly, async (req, res) => {
     }
 });
 
-// رد الأدمن على رسالة
+// الرد على رسالة
 router.patch("/:id/reply", auth, adminOnly, async (req, res) => {
     try {
         const { reply } = req.body;
@@ -115,7 +117,7 @@ router.patch("/:id/reply", auth, adminOnly, async (req, res) => {
                 new: true,
                 runValidators: true
             }
-        );
+        ).populate("user", "name email phone grade role createdAt");
 
         if (!supportMessage) {
             return res.status(404).json({
@@ -165,7 +167,7 @@ router.patch("/:id/status", auth, adminOnly, async (req, res) => {
             req.params.id,
             { status },
             { new: true }
-        );
+        ).populate("user", "name email phone grade role createdAt");
 
         if (!supportMessage) {
             return res.status(404).json({
