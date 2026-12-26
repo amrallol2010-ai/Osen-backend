@@ -260,7 +260,8 @@ router.get("/course/:courseId", async (req, res) => {
             isPublished: true
         }).select("-questions");
 
-        res.json({ exams });
+        // التعديل: إرجاع مصفوفة الاختبارات مباشرة
+        res.json(exams);
 
     } catch (error) {
         console.error("Get Course Exams Error:", error);
