@@ -52,7 +52,7 @@ app.use("/api", async (req, res, next) => {
     }
 });
 
-// استدعاء المسارات
+// استدعاء المسارات والملفات
 const auth = require("./middleware/auth");
 const User = require("./models/User");
 
@@ -64,6 +64,7 @@ const uploadRoutes = require("./routes/uploadRoutes");
 const examRoutes = require("./routes/examRoutes");
 const notificationRoutes = require("./routes/notificationRoutes");
 const examAttemptRoutes = require("./routes/examAttemptRoutes");
+const supportRoutes = require("./routes/supportRoutes");
 
 // ربط المسارات
 app.use("/api/auth", authRoutes);
@@ -74,6 +75,7 @@ app.use("/api/upload", uploadRoutes);
 app.use("/api/exams", examRoutes);
 app.use("/api/notifications", notificationRoutes);
 app.use("/api/exam-attempts", examAttemptRoutes);
+app.use("/api/support", supportRoutes);
 
 // بيانات المستخدم الحالي
 app.get("/api/auth/me", auth, async (req, res) => {
