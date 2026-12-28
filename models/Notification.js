@@ -27,6 +27,7 @@ const notificationSchema = new mongoose.Schema({
             "lesson",
             "exam",
             "result",
+            "support",
             "general"
         ],
         default: "general"
