@@ -110,6 +110,7 @@ async function sendOTPEmail(email, code, purpose = "login") {
     return result;
 }
 
+
 // ==========================================
 // إنشاء حساب جديد
 // ==========================================
@@ -194,6 +195,7 @@ router.post("/register", async (req, res) => {
     }
 });
 
+
 // ==========================================
 // تسجيل الدخول بدون كود تحقق مؤقتًا
 // ==========================================
@@ -270,6 +272,7 @@ router.post("/login", async (req, res) => {
         });
     }
 });
+
 
 // ==========================================
 // تأكيد كود تسجيل الدخول (قديم - غير مستخدم حاليًا)
@@ -374,6 +377,7 @@ router.post("/verify-login", async (req, res) => {
     }
 });
 
+
 // ==========================================
 // استعادة كلمة المرور
 // ==========================================
@@ -446,6 +450,7 @@ router.post("/forgot-password", async (req, res) => {
         });
     }
 });
+
 
 // الخطوة الثانية: التحقق من كود استعادة كلمة المرور
 
@@ -540,6 +545,7 @@ router.post("/verify-reset-code", async (req, res) => {
     }
 });
 
+
 // الخطوة الثالثة: حفظ كلمة المرور الجديدة
 
 router.post("/reset-password", async (req, res) => {
@@ -615,6 +621,7 @@ router.post("/reset-password", async (req, res) => {
         });
     }
 });
+
 
 // ==========================================
 // تعديل بيانات الطالب
@@ -694,5 +701,80 @@ router.patch("/profile", auth, async (req, res) => {
         });
     }
 });
+
+
+// ==========================================
+// عرض جميع الطلاب المسجلين في المنصة - للمدير فقط
+// ==========================================
+
+router.get("/students", auth, async (req, res) => {
+    try {
+        // التأكد من أن المستخدم الحالي مدير
+        if (!req.user || req.user.role !== "admin") {
+            return res.status(403).json({
+                message: "غير مسموح لك بعرض بيانات الطلاب"
+            });
+        }
+
+        const page = Math.max(
+            parseInt(req.query.page, 10) || 1,
+            1
+        );
+
+        const limit = Math.min(
+            Math.max(parseInt(req.query.limit, 10) || 50, 1),
+            100
+        );
+
+        const search = String(req.query.search || "").trim();
+
+        const filter = {
+            role: "student"
+        };
+
+        if (search) {
+            const escapedSearch = search.replace(
+                /[.*+?^${}()|[\]\\]/g,
+                "\\$&"
+            );
+
+            const searchRegex = new RegExp(escapedSearch, "i");
+
+            filter.$or = [
+                { name: searchRegex },
+                { email: searchRegex },
+                { phone: searchRegex },
+                { grade: searchRegex }
+            ];
+        }
+
+        const [students, total] = await Promise.all([
+            User.find(filter)
+                .select("-password -__v")
+                .sort({ createdAt: -1 })
+                .skip((page - 1) * limit)
+                .limit(limit)
+                .lean(),
+
+            User.countDocuments(filter)
+        ]);
+
+        return res.json({
+            students,
+            total,
+            page,
+            limit,
+            totalPages: Math.ceil(total / limit)
+        });
+
+    } catch (error) {
+        console.error("Get All Students Error:", error);
+
+        return res.status(500).json({
+            message: "حدث خطأ أثناء جلب بيانات الطلاب"
+        });
+    }
+});
+
 
 module.exports = router;
