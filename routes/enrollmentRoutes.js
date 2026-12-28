@@ -3,6 +3,8 @@ const mongoose = require("mongoose");
 
 const Enrollment = require("../models/Enrollment");
 const Course = require("../models/Course");
+const Exam = require("../models/Exam");
+const ExamAttempt = require("../models/ExamAttempt");
 const Notification = require("../models/Notification");
 
 const auth = require("../middleware/auth");
@@ -19,6 +21,7 @@ const adminOnly = (req, res, next) => {
 
     next();
 };
+
 
 // الطالب يطلب الاشتراك في كورس مجاني فقط
 router.post("/", auth, async (req, res) => {
@@ -255,6 +258,145 @@ router.get("/admin/all", auth, adminOnly, async (req, res) => {
 });
 
 
+// المدير يعرض بيانات الطلاب ودرجاتهم في كورس معين
+router.get(
+    "/admin/course/:courseId/details",
+    auth,
+    adminOnly,
+    async (req, res) => {
+        try {
+            const { courseId } = req.params;
+
+            // التأكد من صحة معرف الكورس
+            if (!mongoose.isValidObjectId(courseId)) {
+                return res.status(400).json({
+                    message: "معرف الكورس غير صحيح"
+                });
+            }
+
+            // جلب الكورس
+            const course = await Course.findById(courseId)
+                .select("title grade price isFree isPublished");
+
+            if (!course) {
+                return res.status(404).json({
+                    message: "الكورس غير موجود"
+                });
+            }
+
+            // جلب الاشتراكات المعتمدة فقط
+            const enrollments = await Enrollment.find({
+                course: courseId,
+                status: "approved"
+            })
+                .populate(
+                    "student",
+                    "name email phone grade createdAt"
+                )
+                .sort({ createdAt: -1 });
+
+            // استبعاد الاشتراكات التي لا يوجد لها طالب
+            const validEnrollments = enrollments.filter(
+                enrollment => enrollment.student
+            );
+
+            // استخراج معرفات الطلاب
+            const studentIds = validEnrollments.map(
+                enrollment => enrollment.student._id
+            );
+
+            // جلب امتحانات هذا الكورس فقط
+            const exams = await Exam.find({
+                course: courseId
+            }).select("title totalMarks passingMarks");
+
+            const examIds = exams.map(exam => exam._id);
+
+            // جلب محاولات الطلاب في امتحانات هذا الكورس فقط
+            let attempts = [];
+
+            if (studentIds.length > 0 && examIds.length > 0) {
+                attempts = await ExamAttempt.find({
+                    student: { $in: studentIds },
+                    exam: { $in: examIds }
+                })
+                    .select(
+                        "student exam autoScore totalScore maxScore status submittedAt gradedAt createdAt"
+                    )
+                    .populate("exam", "title totalMarks passingMarks")
+                    .sort({ submittedAt: -1 });
+            }
+
+            // تجميع المحاولات حسب الطالب
+            const students = validEnrollments.map(enrollment => {
+                const student = enrollment.student;
+
+                const studentAttempts = attempts
+                    .filter(attempt =>
+                        attempt.student.toString() ===
+                        student._id.toString()
+                    )
+                    .map(attempt => ({
+                        _id: attempt._id,
+                        exam: attempt.exam,
+                        autoScore: attempt.autoScore,
+                        totalScore: attempt.totalScore,
+                        maxScore: attempt.maxScore,
+                        status: attempt.status,
+                        submittedAt: attempt.submittedAt,
+                        gradedAt: attempt.gradedAt
+                    }));
+
+                return {
+                    enrollmentId: enrollment._id,
+                    enrolledAt: enrollment.createdAt,
+
+                    student: {
+                        _id: student._id,
+                        name: student.name,
+                        email: student.email,
+                        phone: student.phone,
+                        grade: student.grade,
+                        createdAt: student.createdAt
+                    },
+
+                    attempts: studentAttempts
+                };
+            });
+
+            res.json({
+                course: {
+                    _id: course._id,
+                    title: course.title,
+                    grade: course.grade,
+                    price: course.price,
+                    isFree: course.isFree,
+                    isPublished: course.isPublished
+                },
+
+                studentsCount: students.length,
+
+                examsCount: exams.length,
+
+                students,
+
+                exams
+            });
+
+        } catch (error) {
+            console.error(
+                "Get Course Details Error:",
+                error
+            );
+
+            res.status(500).json({
+                message: "حدث خطأ أثناء جلب بيانات الكورس"
+            });
+        }
+    }
+);
+
+
 // المدير يوافق أو يرفض طلب الاشتراك
 router.patch("/:id/status", auth, adminOnly, async (req, res) => {
     try {
@@ -295,6 +437,7 @@ router.patch("/:id/status", auth, adminOnly, async (req, res) => {
 
             await Notification.create({
                 user: enrollment.student,
+
                 title: status === "approved"
                     ? "تم قبول اشتراكك 🎉"
                     : "تم رفض طلب الاشتراك",
