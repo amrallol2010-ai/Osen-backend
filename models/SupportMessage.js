@@ -1,5 +1,24 @@
 const mongoose = require("mongoose");
 
+const supportReplySchema = new mongoose.Schema({
+    sender: {
+        type: String,
+        enum: ["admin", "student"],
+        required: true
+    },
+
+    message: {
+        type: String,
+        required: true,
+        trim: true
+    },
+
+    createdAt: {
+        type: Date,
+        default: Date.now
+    }
+});
+
 const supportMessageSchema = new mongoose.Schema({
     user: {
         type: mongoose.Schema.Types.ObjectId,
@@ -30,6 +49,11 @@ const supportMessageSchema = new mongoose.Schema({
     reply: {
         type: String,
         default: ""
+    },
+
+    replies: {
+        type: [supportReplySchema],
+        default: []
     },
 
     status: {
